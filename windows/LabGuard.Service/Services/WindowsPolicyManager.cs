@@ -1,0 +1,176 @@
+using System.Security.Principal;
+using Microsoft.Win32;
+
+namespace LabGuard.Service.Services;
+
+/// <summary>
+/// Applies and manages OS-level Windows 10 Pro policies strictly for the Student Windows SID.
+/// Never applies restrictive user policies to Administrator accounts.
+/// </summary>
+public sealed class WindowsPolicyManager
+{
+    private static readonly string[] BlockedAdminTools =
+    [
+        "taskmgr.exe",
+        "regedit.exe",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "mmc.exe",
+        "msconfig.exe",
+        "control.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+        "tor.exe",
+        "waterfox.exe",
+    ];
+
+    private readonly ILogger<WindowsPolicyManager> _logger;
+
+    public WindowsPolicyManager(ILogger<WindowsPolicyManager> logger)
+    {
+        _logger = logger;
+    }
+
+    public bool TryResolveUserSid(string username, out string sid)
+    {
+        sid = string.Empty;
+        if (string.IsNullOrWhiteSpace(username)) return false;
+
+        try
+        {
+            var account = new NTAccount(username);
+            var resolved = (SecurityIdentifier)account.Translate(typeof(SecurityIdentifier));
+            sid = resolved.Value;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not resolve SID for student Windows account '{User}'", username);
+            return false;
+        }
+    }
+
+    public void ApplyStudentPolicies(string studentUsername, IReadOnlySet<string>? allowedResources = null)
+    {
+        if (!TryResolveUserSid(studentUsername, out string sid))
+        {
+            return;
+        }
+
+        allowedResources ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool allowTaskMgr = allowedResources.Contains("task_manager");
+        bool allowSettings = allowedResources.Contains("settings");
+        bool allowUsb = allowedResources.Contains("usb_storage");
+        bool allowCmd = allowedResources.Contains("command_prompt");
+
+        try
+        {
+            using var userHive = Registry.Users.OpenSubKey(sid, writable: true);
+            if (userHive is null)
+            {
+                _logger.LogInformation("Student hive HKU\\{Sid} is not currently loaded; skipping runtime apply.", sid);
+                return;
+            }
+
+            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr", allowTaskMgr ? 0 : 1);
+            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableRegistryTools", 1);
+            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableLockWorkstation", 1);
+            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableChangePassword", 1);
+            SetDword(userHive, @"Software\Policies\Microsoft\Windows\System", "DisableCMD", allowCmd ? 0 : 2);
+
+            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoControlPanel", allowSettings ? 0 : 1);
+            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoWinKeys", 1);
+
+            var blockedNow = BlockedAdminTools.Where(tool =>
+            {
+                if (allowTaskMgr && tool == "taskmgr.exe") return false;
+                if (allowSettings && tool == "control.exe") return false;
+                if (allowCmd && (tool == "cmd.exe" || tool == "powershell.exe" || tool == "pwsh.exe")) return false;
+                return true;
+            }).ToArray();
+
+            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "DisallowRun", blockedNow.Length > 0 ? 1 : 0);
+            userHive.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun", throwOnMissingSubKey: false);
+            using (var disallowKey = userHive.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun"))
+            {
+                for (int i = 0; i < blockedNow.Length; i++)
+                {
+                    disallowKey.SetValue((i + 1).ToString(), blockedNow[i], RegistryValueKind.String);
+                }
+            }
+
+            // USB removable storage read/write/execute policy
+            const string usbStorageGuid = @"{53f5630d-b6bf-11d0-94f2-00a0c91e9efb}";
+            int usbDeny = allowUsb ? 0 : 1;
+            SetDword(userHive, $@"Software\Policies\Microsoft\Windows\RemovableStorageDevices\{usbStorageGuid}", "Deny_Execute", 1);
+            SetDword(userHive, $@"Software\Policies\Microsoft\Windows\RemovableStorageDevices\{usbStorageGuid}", "Deny_Read", usbDeny);
+            SetDword(userHive, $@"Software\Policies\Microsoft\Windows\RemovableStorageDevices\{usbStorageGuid}", "Deny_Write", 1);
+
+            // Disable Sticky Keys (5x Shift) shortcut
+            using (var sticky = userHive.CreateSubKey(@"Control Panel\Accessibility\StickyKeys"))
+            {
+                sticky.SetValue("Flags", "506", RegistryValueKind.String);
+            }
+
+            // Hide Switch User on Ctrl+Alt+Del screen
+            using (var hklmSys = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"))
+            {
+                hklmSys.SetValue("HideFastUserSwitching", 1, RegistryValueKind.DWord);
+            }
+
+            _logger.LogInformation("Applied OS-level Windows policies for {User} ({Sid}). Allowed={Allowed}",
+                studentUsername, sid, string.Join(",", allowedResources));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _logger.LogWarning("Insufficient privileges to write HKU\\{Sid} policies (run service as LocalSystem in production).", sid);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed applying student Windows policies.");
+        }
+    }
+
+    public void TerminateExpiredTools(IEnumerable<string> expiredResources)
+    {
+        var procNames = new List<string>();
+        foreach (string res in expiredResources)
+        {
+            switch (res)
+            {
+                case "task_manager":
+                    procNames.Add("Taskmgr");
+                    break;
+                case "settings":
+                    procNames.Add("SystemSettings");
+                    break;
+                case "command_prompt":
+                    procNames.AddRange(["cmd", "powershell", "pwsh"]);
+                    break;
+            }
+        }
+
+        foreach (string name in procNames.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (var proc in System.Diagnostics.Process.GetProcessesByName(name))
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // Ignore protected/exiting processes
+                }
+            }
+        }
+    }
+
+    private static void SetDword(RegistryKey root, string subKeyPath, string name, int value)
+    {
+        using var key = root.CreateSubKey(subKeyPath);
+        key.SetValue(name, value, RegistryValueKind.DWord);
+    }
+}

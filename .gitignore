@@ -1,0 +1,25 @@
+# Secrets & Local Configs (NEVER commit)
+.env
+.env.local
+.env.*.local
+windows/LabGuard.Service/config.dev.json
+*.db
+*.db-shm
+*.db-wal
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+
+# .NET / Visual Studio
+bin/
+obj/
+dist/
+*.user
+*.suo
+.vs/
+
+# OS / Misc
+.DS_Store
+Thumbs.db

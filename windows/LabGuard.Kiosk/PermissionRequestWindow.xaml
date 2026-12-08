@@ -1,0 +1,42 @@
+<Window x:Class="LabGuard.Kiosk.PermissionRequestWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Request Administrator Permission"
+        Width="440"
+        Height="440"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Topmost="True"
+        Background="#FFFFFF">
+    <Border Padding="22" BorderBrush="#E5E7EB" BorderThickness="1">
+        <StackPanel>
+            <TextBlock Text="Administrator Permission Request"
+                       FontSize="18" FontWeight="Bold" Foreground="#111827" />
+            <TextBlock Text="Restricted tools require temporary Admin approval from the dashboard."
+                       FontSize="12" Foreground="#6B7280" Margin="0,4,0,14" TextWrapping="Wrap" />
+
+            <TextBlock Text="Restricted Tool / Resource" FontSize="12" FontWeight="SemiBold" Foreground="#374151" />
+            <ComboBox x:Name="ResourceBox" Height="36" Margin="0,4,0,12" Padding="8,6" SelectedIndex="0">
+                <ComboBoxItem Tag="task_manager" Content="Task Manager" />
+                <ComboBoxItem Tag="settings" Content="Windows Settings / Control Panel" />
+                <ComboBoxItem Tag="usb_storage" Content="USB Storage (Read Access)" />
+                <ComboBoxItem Tag="command_prompt" Content="Command Prompt / PowerShell" />
+            </ComboBox>
+
+            <TextBlock Text="Reason (required)" FontSize="12" FontWeight="SemiBold" Foreground="#374151" />
+            <TextBox x:Name="ReasonBox" Height="64" Margin="0,4,0,12" Padding="8"
+                     TextWrapping="Wrap" AcceptsReturn="False" MaxLength="200" />
+
+            <Button x:Name="SubmitBtn" Content="Send Request to Administrator"
+                    Height="38" Background="#0F1117" Foreground="#FFFFFF"
+                    FontWeight="SemiBold" BorderThickness="0" Cursor="Hand"
+                    Click="SubmitBtn_Click" />
+
+            <TextBlock x:Name="FeedbackText" Margin="0,10,0,0" FontSize="12" Foreground="#374151" TextWrapping="Wrap" />
+
+            <TextBlock Text="Recent Requests &amp; Active Grants" FontSize="12" FontWeight="SemiBold"
+                       Foreground="#111827" Margin="0,14,0,6" />
+            <ListBox x:Name="StatusList" Height="105" BorderBrush="#E5E7EB" FontSize="11.5" />
+        </StackPanel>
+    </Border>
+</Window>

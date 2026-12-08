@@ -1,0 +1,781 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using LabGuard.Shared;
+using LabGuard.Shared.Models;
+using LabGuard.Shared.Scheduling;
+
+namespace LabGuard.Service.Services;
+
+public sealed class PipeServerWorker : BackgroundService
+{
+    private readonly ILogger<PipeServerWorker> _logger;
+    private readonly CloudApiClient _api;
+    private readonly LabGuardConfig _config;
+    private readonly WindowsPolicyManager _policyManager;
+    private readonly WebsiteBlockerManager _websiteBlocker;
+    private readonly OfflineTelemetryQueue _offlineQueue;
+    private readonly object _sessionLock = new();
+    private string? _activeSessionId;
+    private string _appliedBlocklistHash = string.Empty;
+    private string _appliedSchedulesHash = string.Empty;
+    private List<ScheduleRuleDto> _cachedSchedules = [];
+    private ScheduleRuleDto? _activeScheduleLock;
+    private string _forceLogoutReason = "forced";
+    private string? _activeScreenWatchId;
+    private string? _activeScreenWatchStatus;
+    private Dictionary<string, DateTimeOffset> _activeGrants = new(StringComparer.OrdinalIgnoreCase);
+
+    public PipeServerWorker(
+        ILogger<PipeServerWorker> logger,
+        CloudApiClient api,
+        LabGuardConfig config,
+        WindowsPolicyManager policyManager,
+        WebsiteBlockerManager websiteBlocker,
+        OfflineTelemetryQueue offlineQueue)
+    {
+        _logger = logger;
+        _api = api;
+        _config = config;
+        _policyManager = policyManager;
+        _websiteBlocker = websiteBlocker;
+        _offlineQueue = offlineQueue;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        _logger.LogInformation("LabGuard.Service started for PC {PcName} (EnforceKioskLock={Enforce})",
+            _config.PcName, _config.EnforceKioskLock);
+
+        if (_config.EnforceKioskLock)
+        {
+            _policyManager.ApplyStudentPolicies(_config.StudentWindowsUsername);
+            ApplyCachedBlocklistOnStartup();
+        }
+
+        LoadCachedSchedulesOnStartup();
+        await RecoverUnclosedLocalSessionAsync(stoppingToken);
+
+        Task pipeLoop = RunPipeLoopAsync(stoppingToken);
+        Task heartbeatLoop = RunHeartbeatLoopAsync(stoppingToken);
+        Task watchdogLoop = RunWatchdogLoopAsync(stoppingToken);
+        Task permissionExpiryLoop = RunPermissionExpiryLoopAsync(stoppingToken);
+        Task scheduleLoop = RunScheduleEvaluatorLoopAsync(stoppingToken);
+
+        await Task.WhenAll(pipeLoop, heartbeatLoop, watchdogLoop, permissionExpiryLoop, scheduleLoop);
+    }
+
+    private async Task RunPipeLoopAsync(CancellationToken ct)
+    {
+        var pipeSecurity = new PipeSecurity();
+        var currentUser = WindowsIdentity.GetCurrent().User;
+        if (currentUser is not null)
+        {
+            pipeSecurity.AddAccessRule(new PipeAccessRule(
+                currentUser,
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+        }
+        pipeSecurity.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            PipeAccessRights.FullControl,
+            AccessControlType.Allow));
+        pipeSecurity.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            PipeAccessRights.ReadWrite,
+            AccessControlType.Allow));
+
+        while (!ct.IsCancellationRequested)
+        {
+            NamedPipeServerStream? server = null;
+            try
+            {
+                server = NamedPipeServerStreamAcl.Create(
+                    LabGuardConstants.PipeName,
+                    PipeDirection.InOut,
+                    NamedPipeServerStream.MaxAllowedServerInstances,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous,
+                    inBufferSize: 4096,
+                    outBufferSize: 65536,
+                    pipeSecurity);
+
+                await server.WaitForConnectionAsync(ct);
+                _ = HandleClientAsync(server, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                if (server is not null) await server.DisposeAsync();
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Pipe accept failed");
+                if (server is not null) await server.DisposeAsync();
+                await Task.Delay(500, ct);
+            }
+        }
+    }
+
+    private async Task HandleClientAsync(NamedPipeServerStream server, CancellationToken ct)
+    {
+        await using (server)
+        {
+            try
+            {
+                using var reader = new StreamReader(server, Encoding.UTF8, leaveOpen: true);
+                await using var writer = new StreamWriter(server, Encoding.UTF8, leaveOpen: true)
+                {
+                    AutoFlush = true
+                };
+
+                string? line = await reader.ReadLineAsync(ct);
+                if (string.IsNullOrWhiteSpace(line)) return;
+
+                var req = JsonSerializer.Deserialize<PipeRequest>(line);
+                PipeResponse resp = req is null
+                    ? new PipeResponse { Success = false, Error = "Invalid IPC request.", ErrorCode = "BAD_REQUEST" }
+                    : await DispatchAsync(req, ct);
+
+                await writer.WriteLineAsync(JsonSerializer.Serialize(resp));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Pipe client handling error");
+            }
+        }
+    }
+
+    private async Task<PipeResponse> DispatchAsync(PipeRequest req, CancellationToken ct)
+    {
+        switch (req.Action)
+        {
+            case "bootstrap":
+                return await _api.GetBootstrapAsync(ct);
+
+            case "set_password":
+            {
+                if (TryGetScheduleLockRejection(out var lockResp)) return lockResp;
+                var res = await _api.SetPasswordAsync(req.StudentId ?? "", req.Password ?? "", ct);
+                UpdateSessionIfSuccess(res);
+                return res;
+            }
+
+            case "login":
+            {
+                if (TryGetScheduleLockRejection(out var lockResp)) return lockResp;
+                var res = await _api.LoginAsync(req.StudentId ?? "", req.Password ?? "", ct);
+                UpdateSessionIfSuccess(res);
+                return res;
+            }
+
+            case "logout":
+            {
+                string? sid;
+                lock (_sessionLock) { sid = req.SessionId ?? _activeSessionId; }
+                ClearAllTemporaryPermissions();
+                if (string.IsNullOrEmpty(sid))
+                {
+                    return new PipeResponse { Success = true };
+                }
+                string reason = req.Reason ?? "normal";
+                var res = await _api.LogoutAsync(sid, reason, ct);
+                if (!res.Success && res.ErrorCode == "OFFLINE")
+                {
+                    _offlineQueue.EnqueueLogout(sid, reason);
+                    res = new PipeResponse { Success = true };
+                }
+                lock (_sessionLock)
+                {
+                    _activeSessionId = null;
+                    _forceLogoutReason = "forced";
+                }
+                _offlineQueue.ClearActiveSession();
+                return res;
+            }
+
+            case "request_permission":
+            {
+                string? sid;
+                lock (_sessionLock) { sid = req.SessionId ?? _activeSessionId; }
+                if (string.IsNullOrEmpty(sid))
+                {
+                    return new PipeResponse { Success = false, Error = "No active student session.", ErrorCode = "NO_SESSION" };
+                }
+                return await _api.RequestPermissionAsync(sid, req.ResourceType ?? "", req.Reason ?? "", ct);
+            }
+
+            case "get_permissions":
+            {
+                string? sid;
+                lock (_sessionLock) { sid = req.SessionId ?? _activeSessionId; }
+                if (string.IsNullOrEmpty(sid))
+                {
+                    return new PipeResponse { Success = false, Error = "No active student session.", ErrorCode = "NO_SESSION" };
+                }
+                var res = await _api.GetPermissionStatusAsync(sid, ct);
+                if (res.Success && res.Data is not null &&
+                    res.Data.Value.TryGetProperty("active_grants", out var grantsEl))
+                {
+                    SyncActiveGrantsFromJson(grantsEl);
+                }
+                return res;
+            }
+
+            case "telemetry":
+            {
+                if (string.IsNullOrWhiteSpace(req.TelemetryJson))
+                {
+                    return new PipeResponse { Success = false, Error = "Empty telemetry.", ErrorCode = "BAD_REQUEST" };
+                }
+
+                var res = await _api.SendTelemetryJsonAsync(req.TelemetryJson, ct);
+                if (!res.Success && res.ErrorCode == "OFFLINE")
+                {
+                    _offlineQueue.Enqueue(req.TelemetryJson);
+                    return new PipeResponse { Success = true };
+                }
+
+                if (res.Success && res.Data is not null &&
+                    res.Data.Value.TryGetProperty("force_logout", out var fl) &&
+                    fl.GetBoolean())
+                {
+                    lock (_sessionLock) { _activeSessionId = null; }
+                    ClearAllTemporaryPermissions();
+                }
+                return res;
+            }
+
+            case "get_session_state":
+            {
+                string? sid;
+                ScheduleRuleDto? activeLock;
+                string logoutReason;
+                string? watchId;
+                string? watchStatus;
+                lock (_sessionLock)
+                {
+                    sid = _activeSessionId;
+                    activeLock = _activeScheduleLock;
+                    logoutReason = _forceLogoutReason;
+                    watchId = _activeScreenWatchId;
+                    watchStatus = _activeScreenWatchStatus;
+                }
+                var doc = JsonSerializer.SerializeToElement(new
+                {
+                    active_session_id = sid,
+                    force_logout = !string.IsNullOrEmpty(req.SessionId) && sid != req.SessionId,
+                    force_logout_reason = logoutReason,
+                    active_schedule_lock = activeLock is null
+                        ? null
+                        : new
+                        {
+                            id = activeLock.Id,
+                            title = activeLock.Title,
+                            start_time = activeLock.StartTime,
+                            end_time = activeLock.EndTime,
+                        },
+                    active_screen_watch = string.IsNullOrEmpty(watchId)
+                        ? null
+                        : new
+                        {
+                            id = watchId,
+                            status = watchStatus ?? "pending",
+                        },
+                });
+                return new PipeResponse { Success = true, Data = doc };
+            }
+
+            case "get_screen_signal":
+            {
+                if (string.IsNullOrWhiteSpace(req.ViewId))
+                {
+                    return new PipeResponse { Success = false, Error = "Missing viewId.", ErrorCode = "BAD_REQUEST" };
+                }
+                var res = await _api.GetScreenSignalAsync(req.ViewId, ct);
+                if (res.Success && res.Data is not null &&
+                    res.Data.Value.TryGetProperty("session", out var sessEl) &&
+                    sessEl.TryGetProperty("status", out var stEl) &&
+                    stEl.GetString() == "closed")
+                {
+                    lock (_sessionLock)
+                    {
+                        if (_activeScreenWatchId == req.ViewId)
+                        {
+                            _activeScreenWatchId = null;
+                            _activeScreenWatchStatus = null;
+                        }
+                    }
+                }
+                return res;
+            }
+
+            case "post_screen_signal":
+            {
+                if (string.IsNullOrWhiteSpace(req.ViewId))
+                {
+                    return new PipeResponse { Success = false, Error = "Missing viewId.", ErrorCode = "BAD_REQUEST" };
+                }
+                return await _api.PostScreenSignalJsonAsync(req.ViewId, req.PayloadJson ?? "{}", ct);
+            }
+
+            case "get_config":
+            {
+                var doc = JsonSerializer.SerializeToElement(new
+                {
+                    pc_name = _config.PcName,
+                    enforce_kiosk_lock = _config.EnforceKioskLock,
+                    idle_logout_minutes = _config.IdleLogoutMinutes,
+                });
+                return new PipeResponse { Success = true, Data = doc };
+            }
+
+            default:
+                return new PipeResponse
+                {
+                    Success = false,
+                    Error = $"Unknown IPC action: {req.Action}",
+                    ErrorCode = "UNKNOWN_ACTION",
+                };
+        }
+    }
+
+    private void UpdateSessionIfSuccess(PipeResponse res)
+    {
+        if (!res.Success || res.Data is null) return;
+        if (res.Data.Value.TryGetProperty("session_id", out var prop))
+        {
+            string? sid = prop.GetString();
+            lock (_sessionLock)
+            {
+                _activeSessionId = sid;
+            }
+            if (!string.IsNullOrEmpty(sid))
+            {
+                _offlineQueue.SetActiveSession(sid);
+            }
+        }
+    }
+
+    private async Task RecoverUnclosedLocalSessionAsync(CancellationToken ct)
+    {
+        string? staleSid = _offlineQueue.GetActiveSession();
+        if (string.IsNullOrEmpty(staleSid)) return;
+
+        var res = await _api.RecoverSessionAsync(staleSid, ct);
+        if (res.Success)
+        {
+            _offlineQueue.ClearActiveSession();
+            _logger.LogInformation("Recovered unclosed local session {Sid} as unexpected_shutdown.", staleSid);
+        }
+    }
+
+    private async Task RunHeartbeatLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                string? sid;
+                lock (_sessionLock) { sid = _activeSessionId; }
+                var res = await _api.HeartbeatAsync(sid, ct);
+                if (res.Success && res.Data is not null)
+                {
+                    if (res.Data.Value.TryGetProperty("force_logout", out var fl) && fl.GetBoolean())
+                    {
+                        lock (_sessionLock)
+                        {
+                            _activeSessionId = null;
+                            _forceLogoutReason = "forced";
+                        }
+                        ClearAllTemporaryPermissions();
+                    }
+                    else if (res.Data.Value.TryGetProperty("active_permissions", out var permsEl))
+                    {
+                        SyncActiveGrantsFromJson(permsEl);
+                    }
+
+                    if (res.Data.Value.TryGetProperty("blocklist_hash", out var bhProp))
+                    {
+                        string? remoteHash = bhProp.GetString();
+                        if (!string.IsNullOrEmpty(remoteHash) && remoteHash != _appliedBlocklistHash)
+                        {
+                            await SyncWebsitesBlocklistAsync(ct);
+                        }
+                    }
+
+                    if (res.Data.Value.TryGetProperty("schedules_hash", out var shProp))
+                    {
+                        string? remoteSchedHash = shProp.GetString();
+                        if (!string.IsNullOrEmpty(remoteSchedHash) && remoteSchedHash != _appliedSchedulesHash)
+                        {
+                            await SyncSchedulesAsync(ct);
+                        }
+                    }
+
+                    if (res.Data.Value.TryGetProperty("active_screen_watch", out var swProp))
+                    {
+                        lock (_sessionLock)
+                        {
+                            if (swProp.ValueKind == JsonValueKind.Object)
+                            {
+                                _activeScreenWatchId = swProp.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                                _activeScreenWatchStatus = swProp.TryGetProperty("status", out var stEl) ? stEl.GetString() : null;
+                            }
+                            else
+                            {
+                                _activeScreenWatchId = null;
+                                _activeScreenWatchStatus = null;
+                            }
+                        }
+                    }
+
+                    await FlushOfflineQueueAsync(ct);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex, "Heartbeat skipped");
+            }
+
+            // Poll faster (5s) when a session is active or (3s) when live screen watch is active
+            bool hasSession;
+            bool hasScreenWatch;
+            lock (_sessionLock)
+            {
+                hasSession = !string.IsNullOrEmpty(_activeSessionId);
+                hasScreenWatch = !string.IsNullOrEmpty(_activeScreenWatchId);
+            }
+            int delaySec = hasScreenWatch ? 3 : hasSession ? 5 : 10;
+            await Task.Delay(TimeSpan.FromSeconds(delaySec), ct);
+        }
+    }
+
+    private void ApplyCachedBlocklistOnStartup()
+    {
+        var cached = _offlineQueue.GetBlocklistCache();
+        if (cached is null) return;
+
+        try
+        {
+            var rules = JsonSerializer.Deserialize<List<BlockedWebsiteRuleDto>>(cached.Value.RulesJson) ?? [];
+            _websiteBlocker.ApplyBlocklist(rules);
+            _appliedBlocklistHash = cached.Value.RulesHash;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not load cached blocklist.");
+        }
+    }
+
+    private async Task SyncWebsitesBlocklistAsync(CancellationToken ct)
+    {
+        var res = await _api.GetWebsitesBlocklistAsync(ct);
+        if (!res.Success || res.Data is null) return;
+
+        var payload = JsonSerializer.Deserialize<BlocklistSyncResponseDto>(res.Data.Value.GetRawText());
+        if (payload is null) return;
+
+        _offlineQueue.SaveBlocklistCache(payload.RulesHash, JsonSerializer.Serialize(payload.Rules));
+        _appliedBlocklistHash = payload.RulesHash;
+
+        if (_config.EnforceKioskLock)
+        {
+            _websiteBlocker.ApplyBlocklist(payload.Rules);
+        }
+    }
+
+    private async Task FlushOfflineQueueAsync(CancellationToken ct)
+    {
+        var queuedLogouts = _offlineQueue.PeekLogouts(10);
+        foreach (var (id, sessionId, reason) in queuedLogouts)
+        {
+            var res = await _api.LogoutAsync(sessionId, reason, ct);
+            if (!res.Success && res.ErrorCode == "OFFLINE")
+            {
+                break;
+            }
+            _offlineQueue.RemoveLogout(id);
+        }
+
+        var queued = _offlineQueue.PeekBatch(10);
+        foreach (var (id, json) in queued)
+        {
+            var res = await _api.SendTelemetryJsonAsync(json, ct);
+            if (!res.Success && res.ErrorCode == "OFFLINE")
+            {
+                break;
+            }
+            _offlineQueue.Remove(id);
+        }
+    }
+
+    private bool TryGetScheduleLockRejection(out PipeResponse rejection)
+    {
+        ScheduleRuleDto? activeLock;
+        lock (_sessionLock) { activeLock = _activeScheduleLock; }
+
+        if (activeLock is null)
+        {
+            rejection = new PipeResponse { Success = true };
+            return false;
+        }
+
+        rejection = new PipeResponse
+        {
+            Success = false,
+            Error = $"Computer is locked by schedule \"{activeLock.Title}\" ({activeLock.StartTime} - {activeLock.EndTime}).",
+            ErrorCode = "SCHEDULE_LOCKED",
+        };
+        return true;
+    }
+
+    private void LoadCachedSchedulesOnStartup()
+    {
+        var cached = _offlineQueue.GetSchedulesCache();
+        if (cached is null) return;
+
+        try
+        {
+            var rules = JsonSerializer.Deserialize<List<ScheduleRuleDto>>(cached.Value.SchedulesJson) ?? [];
+            var active = ScheduleEvaluator.GetActiveLock(rules, DateTime.Now);
+            lock (_sessionLock)
+            {
+                _cachedSchedules = rules;
+                _appliedSchedulesHash = cached.Value.SchedulesHash;
+                _activeScheduleLock = active;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not load cached schedules.");
+        }
+    }
+
+    private async Task SyncSchedulesAsync(CancellationToken ct)
+    {
+        var res = await _api.GetSchedulesAsync(ct);
+        if (!res.Success || res.Data is null) return;
+
+        var payload = JsonSerializer.Deserialize<SchedulesSyncResponseDto>(res.Data.Value.GetRawText());
+        if (payload is null) return;
+
+        _offlineQueue.SaveSchedulesCache(payload.SchedulesHash, JsonSerializer.Serialize(payload.Schedules));
+        var active = ScheduleEvaluator.GetActiveLock(payload.Schedules, DateTime.Now);
+
+        lock (_sessionLock)
+        {
+            _cachedSchedules = payload.Schedules;
+            _appliedSchedulesHash = payload.SchedulesHash;
+            _activeScheduleLock = active;
+        }
+    }
+
+    private async Task RunScheduleEvaluatorLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                List<ScheduleRuleDto> rulesSnapshot;
+                lock (_sessionLock) { rulesSnapshot = _cachedSchedules; }
+
+                var activeLock = ScheduleEvaluator.GetActiveLock(rulesSnapshot, DateTime.Now);
+                string? sidToLogout = null;
+
+                lock (_sessionLock)
+                {
+                    _activeScheduleLock = activeLock;
+                    if (activeLock is not null && !string.IsNullOrEmpty(_activeSessionId))
+                    {
+                        sidToLogout = _activeSessionId;
+                        _activeSessionId = null;
+                        _forceLogoutReason = "schedule";
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(sidToLogout))
+                {
+                    ClearAllTemporaryPermissions();
+                    var res = await _api.LogoutAsync(sidToLogout, "schedule", ct);
+                    if (!res.Success && res.ErrorCode == "OFFLINE")
+                    {
+                        _offlineQueue.EnqueueLogout(sidToLogout, "schedule");
+                    }
+                    _offlineQueue.ClearActiveSession();
+                    _logger.LogInformation("Session {Sid} logged out by schedule lock '{Title}'.", sidToLogout, activeLock!.Title);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex, "Schedule evaluator cycle skipped");
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+        }
+    }
+
+    private async Task RunPermissionExpiryLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            List<string> expired = [];
+            HashSet<string>? remaining = null;
+
+            lock (_sessionLock)
+            {
+                if (_activeGrants.Count > 0)
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    foreach (var kv in _activeGrants)
+                    {
+                        if (kv.Value <= now)
+                        {
+                            expired.Add(kv.Key);
+                        }
+                    }
+
+                    if (expired.Count > 0)
+                    {
+                        foreach (string key in expired)
+                        {
+                            _activeGrants.Remove(key);
+                        }
+                        remaining = new HashSet<string>(_activeGrants.Keys, StringComparer.OrdinalIgnoreCase);
+                    }
+                }
+            }
+
+            if (expired.Count > 0 && _config.EnforceKioskLock)
+            {
+                _policyManager.ApplyStudentPolicies(_config.StudentWindowsUsername, remaining);
+                _policyManager.TerminateExpiredTools(expired);
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+        }
+    }
+
+    private void SyncActiveGrantsFromJson(JsonElement grantsEl)
+    {
+        if (grantsEl.ValueKind != JsonValueKind.Array) return;
+
+        var nextGrants = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in grantsEl.EnumerateArray())
+        {
+            string? res = item.TryGetProperty("resource_type", out var rProp) ? rProp.GetString() : null;
+            string? expStr = item.TryGetProperty("expires_at", out var eProp) ? eProp.GetString() : null;
+            if (!string.IsNullOrEmpty(res) && DateTimeOffset.TryParse(expStr, out var exp))
+            {
+                nextGrants[res] = exp;
+            }
+        }
+
+        List<string> removed = [];
+        bool changed = false;
+
+        lock (_sessionLock)
+        {
+            foreach (var oldKey in _activeGrants.Keys)
+            {
+                if (!nextGrants.ContainsKey(oldKey))
+                {
+                    removed.Add(oldKey);
+                    changed = true;
+                }
+            }
+            if (nextGrants.Count != _activeGrants.Count)
+            {
+                changed = true;
+            }
+            else
+            {
+                foreach (var kv in nextGrants)
+                {
+                    if (!_activeGrants.TryGetValue(kv.Key, out var oldExp) || oldExp != kv.Value)
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+
+            if (changed)
+            {
+                _activeGrants = nextGrants;
+            }
+        }
+
+        if (changed && _config.EnforceKioskLock)
+        {
+            var allowed = new HashSet<string>(nextGrants.Keys, StringComparer.OrdinalIgnoreCase);
+            _policyManager.ApplyStudentPolicies(_config.StudentWindowsUsername, allowed);
+            if (removed.Count > 0)
+            {
+                _policyManager.TerminateExpiredTools(removed);
+            }
+        }
+    }
+
+    private void ClearAllTemporaryPermissions()
+    {
+        List<string> hadGrants;
+        lock (_sessionLock)
+        {
+            hadGrants = [.. _activeGrants.Keys];
+            _activeGrants.Clear();
+        }
+
+        if (hadGrants.Count > 0 && _config.EnforceKioskLock)
+        {
+            _policyManager.ApplyStudentPolicies(_config.StudentWindowsUsername);
+            _policyManager.TerminateExpiredTools(hadGrants);
+        }
+    }
+
+    private async Task RunWatchdogLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            if (_config.EnforceKioskLock)
+            {
+                bool locked;
+                lock (_sessionLock) { locked = string.IsNullOrEmpty(_activeSessionId); }
+
+                if (locked && Process.GetProcessesByName("LabGuard.Kiosk").Length == 0)
+                {
+                    string kioskExe = Path.Combine(AppContext.BaseDirectory, "LabGuard.Kiosk.exe");
+                    if (File.Exists(kioskExe))
+                    {
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(kioskExe) { UseShellExecute = true });
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "Watchdog could not launch LabGuard.Kiosk");
+                        }
+                    }
+                }
+            }
+
+            await Task.Delay(500, ct);
+        }
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        ClearAllTemporaryPermissions();
+        string? sid;
+        lock (_sessionLock) { sid = _activeSessionId; }
+        if (!string.IsNullOrEmpty(sid))
+        {
+            await _api.LogoutAsync(sid, "shutdown", cancellationToken);
+            _offlineQueue.ClearActiveSession();
+        }
+        await base.StopAsync(cancellationToken);
+    }
+}

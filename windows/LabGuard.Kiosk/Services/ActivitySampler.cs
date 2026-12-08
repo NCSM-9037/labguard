@@ -1,0 +1,299 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using LabGuard.Shared.Models;
+using LabGuard.Shared.Monitoring;
+
+namespace LabGuard.Kiosk.Services;
+
+/// <summary>
+/// Runs in Session 1 (the student's desktop session) to sample foreground app, open user windows,
+/// browser domain, and Win32 idle time every 2 seconds, flushing deltas every 10 seconds.
+/// </summary>
+public sealed class ActivitySampler : IDisposable
+{
+    private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "LabGuard.Kiosk",
+        "LabGuard.Service",
+        "TextInputHost",
+        "ApplicationFrameHost",
+        "ShellExperienceHost",
+        "SearchHost",
+        "StartMenuExperienceHost",
+        "SystemSettings",
+        "LockApp",
+        "Idle",
+    };
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInputInfo plii);
+
+    private readonly PipeClient _pipe;
+    private readonly Dictionary<string, int> _appDeltas = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string? Title, int Seconds)> _webDeltas = new(StringComparer.OrdinalIgnoreCase);
+
+    private CancellationTokenSource? _cts;
+    private Task? _loopTask;
+    private string? _sessionId;
+    private int _idleLogoutMinutes = 15;
+    private bool _enforceIdleLogout;
+
+    public event Action<string>? ForceOrIdleLogoutTriggered;
+
+    public ActivitySampler(PipeClient pipe)
+    {
+        _pipe = pipe;
+    }
+
+    public void Start(string sessionId, int idleLogoutMinutes, bool enforceIdleLogout)
+    {
+        Stop();
+        _sessionId = sessionId;
+        _idleLogoutMinutes = Math.Max(1, idleLogoutMinutes);
+        _enforceIdleLogout = enforceIdleLogout;
+        _appDeltas.Clear();
+        _webDeltas.Clear();
+
+        _cts = new CancellationTokenSource();
+        _loopTask = Task.Run(() => RunLoopAsync(_cts.Token));
+    }
+
+    public async Task FlushNowAsync()
+    {
+        string? sid = _sessionId;
+        if (string.IsNullOrEmpty(sid)) return;
+
+        try
+        {
+            var (fgApp, fgTitle, fgDomain, runningApps, idleSec) = SampleOnce();
+            await FlushTelemetryAsync(sid, fgApp, fgTitle, fgDomain, runningApps, idleSec, CancellationToken.None);
+        }
+        catch
+        {
+            // Best-effort flush on logout/shutdown
+        }
+    }
+
+    public void Stop()
+    {
+        if (_cts is not null)
+        {
+            _cts.Cancel();
+            _cts.Dispose();
+            _cts = null;
+        }
+        _sessionId = null;
+    }
+
+    private async Task RunLoopAsync(CancellationToken ct)
+    {
+        int sampleCount = 0;
+
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(2000, ct);
+                string? sid = _sessionId;
+                if (string.IsNullOrEmpty(sid)) break;
+
+                var (fgApp, fgTitle, fgDomain, runningApps, idleSec) = SampleOnce();
+
+                if (_enforceIdleLogout && idleSec >= _idleLogoutMinutes * 60)
+                {
+                    ForceOrIdleLogoutTriggered?.Invoke("idle");
+                    break;
+                }
+
+                if (!string.IsNullOrEmpty(fgApp))
+                {
+                    _appDeltas[fgApp] = _appDeltas.GetValueOrDefault(fgApp) + 2;
+                }
+                if (!string.IsNullOrEmpty(fgDomain))
+                {
+                    var prev = _webDeltas.GetValueOrDefault(fgDomain);
+                    _webDeltas[fgDomain] = (fgTitle, prev.Seconds + 2);
+                }
+
+                sampleCount++;
+                // Check force_logout every 4s and flush full telemetry every 10s
+                if (sampleCount % 2 == 0)
+                {
+                    var stateResp = await _pipe.SendAsync(new PipeRequest
+                    {
+                        Action = "get_session_state",
+                        SessionId = sid,
+                    }, ct);
+
+                    if (stateResp.Success && stateResp.Data is not null)
+                    {
+                        bool serverForce = stateResp.Data.Value.TryGetProperty("force_logout", out var fl) && fl.GetBoolean();
+                        bool scheduleLocked =
+                            stateResp.Data.Value.TryGetProperty("active_schedule_lock", out var sl) &&
+                            sl.ValueKind == JsonValueKind.Object;
+
+                        if (serverForce || scheduleLocked)
+                        {
+                            string reason = scheduleLocked
+                                ? "schedule"
+                                : stateResp.Data.Value.TryGetProperty("force_logout_reason", out var fr)
+                                    ? (fr.GetString() ?? "forced")
+                                    : "forced";
+                            ForceOrIdleLogoutTriggered?.Invoke(reason);
+                            break;
+                        }
+                    }
+                }
+
+                if (sampleCount == 1 || sampleCount % 5 == 0)
+                {
+                    await FlushTelemetryAsync(sid, fgApp, fgTitle, fgDomain, runningApps, idleSec, ct);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"ActivitySampler error: {ex.Message}");
+            }
+        }
+    }
+
+    private async Task FlushTelemetryAsync(
+        string sessionId,
+        string? activeApp,
+        string? activeTitle,
+        string? activeDomain,
+        List<string> runningApps,
+        int idleSeconds,
+        CancellationToken ct)
+    {
+        var payload = new TelemetryPayloadDto
+        {
+            SessionId = sessionId,
+            ActiveApp = activeApp,
+            ActiveWindowTitle = activeTitle,
+            ActiveDomain = activeDomain,
+            RunningApps = runningApps,
+            AppDeltas = _appDeltas.Select(kv => new AppDeltaDto { AppName = kv.Key, Seconds = kv.Value }).ToList(),
+            WebsiteDeltas = _webDeltas
+                .Select(kv => new WebsiteDeltaDto { Domain = kv.Key, Title = kv.Value.Title, Seconds = kv.Value.Seconds })
+                .ToList(),
+            LastActivityAt = DateTimeOffset.UtcNow.AddSeconds(-idleSeconds).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+        };
+
+        _appDeltas.Clear();
+        _webDeltas.Clear();
+
+        var resp = await _pipe.SendAsync(new PipeRequest
+        {
+            Action = "telemetry",
+            SessionId = sessionId,
+            TelemetryJson = JsonSerializer.Serialize(payload),
+        }, ct);
+
+        if (resp.Success && resp.Data is not null &&
+            resp.Data.Value.TryGetProperty("force_logout", out var fl) &&
+            fl.GetBoolean())
+        {
+            ForceOrIdleLogoutTriggered?.Invoke("forced");
+        }
+    }
+
+    private static (string? App, string? Title, string? Domain, List<string> RunningApps, int IdleSec) SampleOnce()
+    {
+        IntPtr hwnd = GetForegroundWindow();
+        string? fgApp = null;
+        string? fgTitle = null;
+        string? fgDomain = null;
+
+        if (hwnd != IntPtr.Zero)
+        {
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid > 0)
+            {
+                try
+                {
+                    using var proc = Process.GetProcessById((int)pid);
+                    string rawName = proc.ProcessName;
+                    if (!IgnoredProcesses.Contains(rawName))
+                    {
+                        fgApp = DomainNormalizer.ToFriendlyAppName(rawName);
+                        var sb = new StringBuilder(256);
+                        _ = GetWindowText(hwnd, sb, sb.Capacity);
+                        fgTitle = sb.ToString().Trim();
+                        if (string.IsNullOrEmpty(fgTitle)) fgTitle = null;
+
+                        if (BrowserUrlReader.IsSupportedBrowser(rawName))
+                        {
+                            fgDomain = BrowserUrlReader.TryReadActiveDomain(hwnd, rawName);
+                        }
+                    }
+                }
+                catch
+                {
+                    // Process exited mid-sample
+                }
+            }
+        }
+
+        var openApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (proc.MainWindowHandle != IntPtr.Zero &&
+                    !string.IsNullOrWhiteSpace(proc.MainWindowTitle) &&
+                    !IgnoredProcesses.Contains(proc.ProcessName))
+                {
+                    openApps.Add(DomainNormalizer.ToFriendlyAppName(proc.ProcessName));
+                }
+            }
+            catch
+            {
+                // Access denied or exited
+            }
+            finally
+            {
+                proc.Dispose();
+            }
+        }
+
+        int idleSec = GetIdleSeconds();
+        return (fgApp, fgTitle, fgDomain, openApps.OrderBy(x => x).ToList(), idleSec);
+    }
+
+    private static int GetIdleSeconds()
+    {
+        var lii = new LastInputInfo { cbSize = (uint)Marshal.SizeOf<LastInputInfo>() };
+        if (!GetLastInputInfo(ref lii)) return 0;
+        uint elapsedMs = unchecked((uint)Environment.TickCount - lii.dwTime);
+        return (int)(elapsedMs / 1000);
+    }
+
+    public void Dispose()
+    {
+        Stop();
+        GC.SuppressFinalize(this);
+    }
+}

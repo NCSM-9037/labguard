@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LabGuard Kiosk Login</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js",
+        "three/addons/": "./vendor/loaders/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="scene-root">
+    <!-- Bottom Rolling Hills Meadow (Reference Background) -->
+    <svg class="meadow-svg" viewBox="0 0 1440 260" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="hillBack" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#A6DF38" />
+          <stop offset="100%" stop-color="#76B82A" />
+        </linearGradient>
+        <linearGradient id="hillFront" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#87CF2E" />
+          <stop offset="100%" stop-color="#5B9E1D" />
+        </linearGradient>
+      </defs>
+
+      <!-- Left Wooden Fence -->
+      <g fill="#9A5B2A" stroke="#78421B" stroke-width="1.5">
+        <rect x="20" y="132" width="128" height="10" rx="2" transform="rotate(6 80 137)" />
+        <rect x="14" y="96" width="14" height="72" rx="3" />
+        <polygon points="14,96 21,84 28,96" />
+        <rect x="46" y="102" width="14" height="72" rx="3" />
+        <polygon points="46,102 53,90 60,102" />
+        <rect x="82" y="108" width="14" height="72" rx="3" />
+        <polygon points="82,108 89,96 96,108" />
+        <rect x="118" y="114" width="14" height="72" rx="3" />
+        <polygon points="118,114 125,102 132,114" />
+      </g>
+
+      <!-- Rolling Hills -->
+      <path d="M0,150 Q320,90 680,158 T1440,118 L1440,260 L0,260 Z" fill="url(#hillBack)" />
+      <path d="M0,178 Q380,220 790,170 T1440,165 L1440,260 L0,260 Z" fill="url(#hillFront)" />
+
+      <!-- Corner Bushes & Pebbles -->
+      <ellipse cx="1365" cy="146" rx="68" ry="44" fill="#6BB324" />
+      <ellipse cx="1410" cy="175" rx="52" ry="38" fill="#5CA31C" />
+      <ellipse cx="75" cy="238" rx="64" ry="34" fill="#8A94A8" />
+      <ellipse cx="18" cy="252" rx="46" ry="26" fill="#737E93" />
+      <ellipse cx="1385" cy="242" rx="68" ry="34" fill="#8A94A8" />
+      <ellipse cx="1320" cy="256" rx="42" ry="24" fill="#737E93" />
+
+      <!-- Daisies -->
+      <g id="daisy-layer"></g>
+    </svg>
+
+    <!-- 3D Character Canvas -->
+    <canvas id="character-canvas" class="character-canvas behind-card"></canvas>
+
+    <!-- Fallback 2D Mascot if WebGL fails -->
+    <div id="fallback-mascot" class="fallback-mascot hidden" aria-hidden="true">
+      <div class="fallback-badge">Lab Buddy</div>
+    </div>
+
+    <!-- Centered Login Card -->
+    <main class="card-stage">
+      <section id="login-card" class="login-card" aria-live="polite">
+        <header class="card-header">
+          <h1 id="card-title">Welcome back, friend.</h1>
+          <p id="card-subtitle">Select your batch to continue.</p>
+        </header>
+
+        <div id="alert-box" class="alert-box hidden" role="alert"></div>
+
+        <!-- Step 0: Loading / Offline State -->
+        <div id="view-loading" class="view-section">
+          <div class="loading-box">
+            <div class="spinner"></div>
+            <p id="loading-text">Connecting to lab server...</p>
+            <button id="retry-btn" class="btn-secondary hidden" type="button">Retry Connection</button>
+          </div>
+        </div>
+
+        <!-- Scheduled Lock View (shown inside WebView2 to avoid WPF HwndHost airspace issue) -->
+        <div id="view-schedule-lock" class="view-section hidden">
+          <div class="schedule-lock-box">
+            <div class="schedule-lock-badge">SCHEDULED LAB LOCK ACTIVE</div>
+            <h2 id="sched-lock-title" class="schedule-lock-title">Scheduled Lock</h2>
+            <p id="sched-lock-window" class="schedule-lock-window">00:00 - 06:00</p>
+            <p class="schedule-lock-desc">
+              This computer is locked by the lab schedule. Student login is disabled and will unlock automatically when the schedule ends.
+            </p>
+          </div>
+        </div>
+
+        <!-- Step 1: Select Batch -->
+        <div id="view-batches" class="view-section hidden">
+          <div class="input-group">
+            <span class="input-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+              </svg>
+            </span>
+            <input id="batch-search" type="text" placeholder="Search batch..." autocomplete="off" />
+          </div>
+          <div id="batch-list" class="list-container"></div>
+        </div>
+
+        <!-- Step 2: Select Student -->
+        <div id="view-students" class="view-section hidden">
+          <div class="step-nav">
+            <button id="back-to-batches" class="link-btn" type="button">&larr; Back to batches</button>
+            <span id="selected-batch-pill" class="pill"></span>
+          </div>
+          <div class="input-group">
+            <span class="input-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+              </svg>
+            </span>
+            <input id="student-search" type="text" placeholder="Search student name or roll no..." autocomplete="off" />
+          </div>
+          <div id="student-list" class="list-container"></div>
+        </div>
+
+        <!-- Step 3: Enter or Create Password -->
+        <form id="view-password" class="view-section hidden" autocomplete="off">
+          <div class="step-nav">
+            <button id="back-to-students" class="link-btn" type="button">&larr; Change student</button>
+            <span id="selected-student-pill" class="pill"></span>
+          </div>
+
+          <div class="field-block">
+            <label id="password-label" for="password-input">Password</label>
+            <div class="input-group">
+              <span class="input-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                </svg>
+              </span>
+              <input id="password-input" type="password" placeholder="Enter your password" required />
+              <button id="toggle-pw-1" class="eye-btn" type="button" aria-label="Toggle password visibility">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="confirm-block" class="field-block hidden">
+            <label for="confirm-input">Confirm Password</label>
+            <div class="input-group">
+              <span class="input-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                </svg>
+              </span>
+              <input id="confirm-input" type="password" placeholder="Re-enter password (min 4 chars)" />
+              <button id="toggle-pw-2" class="eye-btn" type="button" aria-label="Toggle confirm password visibility">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <button id="submit-btn" class="btn-primary" type="submit">Sign in</button>
+        </form>
+
+        <footer class="card-footer">
+          <span class="status-dot" id="conn-dot"></span>
+          <span id="pc-label">LAB-PC</span>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./kiosk-ui.js?v=7"></script>
+  <script type="module" src="./streamer.js?v=1"></script>
+</body>
+</html>

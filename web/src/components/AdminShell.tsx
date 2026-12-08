@@ -1,0 +1,414 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import { useState } from 'react';
+import {
+  Activity,
+  BarChart3,
+  Bell,
+  CalendarClock,
+  FileSpreadsheet,
+  GlobeLock,
+  History,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Monitor,
+  Search,
+  ShieldCheck,
+  Users,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { dollAudio } from '@/lib/dollAudio';
+import { DollMascot } from './DollMascot';
+
+interface AdminShellProps {
+  title: string;
+  subtitleTag: string;
+  pendingPermissionsCount?: number;
+  searchQuery?: string;
+  onSearchChange?: (q: string) => void;
+  children: React.ReactNode;
+}
+
+const NAV_GROUPS = [
+  {
+    label: 'MONITORING',
+    items: [
+      { href: '/dashboard', label: 'OVERVIEW', icon: LayoutDashboard },
+      { href: '/dashboard/permissions', label: 'PERMISSIONS', icon: ShieldCheck, badgeKey: 'permissions' as const },
+      { href: '/dashboard/computers', label: 'COMPUTERS', icon: Monitor },
+      { href: '/dashboard/sessions', label: 'SESSION HISTORY', icon: History },
+      { href: '/dashboard/screens', label: 'LIVE SCREENS', icon: Activity },
+    ],
+  },
+  {
+    label: 'MANAGEMENT',
+    items: [
+      { href: '/dashboard/students', label: 'STUDENTS & BATCHES', icon: Users },
+      { href: '/dashboard/websites', label: 'WEBSITE BLOCKING', icon: GlobeLock },
+      { href: '/dashboard/schedules', label: 'SCHEDULES', icon: CalendarClock },
+    ],
+  },
+  {
+    label: 'ANALYTICS',
+    items: [
+      { href: '/dashboard/reports', label: 'USAGE REPORTS', icon: BarChart3 },
+      { href: '/dashboard/exports', label: 'EXPORTS & BACKUP', icon: FileSpreadsheet },
+    ],
+  },
+];
+
+export function AdminShell({
+  title,
+  subtitleTag,
+  pendingPermissionsCount = 0,
+  searchQuery = '',
+  onSearchChange,
+  children,
+}: AdminShellProps) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [muted, setMuted] = useState(() => dollAudio.isMuted());
+
+  const toggleSound = () => {
+    dollAudio.unlock();
+    const next = !muted;
+    dollAudio.setMuted(next);
+    setMuted(next);
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/admin/auth/logout', { method: 'POST' });
+    router.push('/login');
+  };
+
+  const renderNav = () => (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      <div
+        style={{
+          background: '#FDE047',
+          borderBottom: '2px solid #111827',
+          padding: '18px 20px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div
+            style={{
+              width: 28,
+              height: 28,
+              background: '#111827',
+              color: '#FDE047',
+              display: 'grid',
+              placeItems: 'center',
+              fontWeight: 900,
+              fontSize: 15,
+            }}
+          >
+            L
+          </div>
+          <span style={{ fontWeight: 900, fontSize: 18, letterSpacing: '0.06em' }}>
+            LABGUARD
+          </span>
+        </div>
+        {mobileMenuOpen && (
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            style={{ background: 'none', border: 'none', cursor: 'pointer' }}
+            aria-label="Close navigation"
+          >
+            <X size={20} />
+          </button>
+        )}
+      </div>
+
+      <nav style={{ padding: '16px 14px', flex: 1, overflowY: 'auto' }}>
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label} style={{ marginBottom: 20 }}>
+            <div
+              className="font-mono-label"
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                color: '#64748B',
+                letterSpacing: '0.08em',
+                marginBottom: 8,
+                paddingLeft: 4,
+              }}
+            >
+              {group.label}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active =
+                  item.href === '/dashboard'
+                    ? pathname === '/dashboard'
+                    : pathname.startsWith(item.href);
+
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileMenuOpen(false)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '10px 12px',
+                      border: '2px solid #111827',
+                      boxShadow: active ? 'none' : '3px 3px 0 #111827',
+                      background: active ? '#111827' : '#FFFFFF',
+                      color: active ? '#FFFFFF' : '#111827',
+                      textDecoration: 'none',
+                      fontSize: 12,
+                      fontWeight: 800,
+                      letterSpacing: '0.04em',
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                      <Icon size={15} />
+                      {item.label}
+                    </span>
+                    {item.badgeKey === 'permissions' && pendingPermissionsCount > 0 && (
+                      <span
+                        style={{
+                          background: '#FDE047',
+                          color: '#111827',
+                          border: '1.5px solid #111827',
+                          padding: '1px 6px',
+                          fontSize: 11,
+                          fontWeight: 900,
+                        }}
+                      >
+                        {pendingPermissionsCount}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+    </div>
+  );
+
+  return (
+    <div style={{ minHeight: '100vh', display: 'flex', background: '#F8FAFC' }}>
+      <DollMascot mode="dashboard" />
+
+      {/* Desktop Sidebar */}
+      <aside
+        data-doll-anchor="sidebar"
+        className="desktop-sidebar"
+        style={{
+          width: 248,
+          flexShrink: 0,
+          background: '#FFFFFF',
+          borderRight: '2px solid #111827',
+          position: 'sticky',
+          top: 0,
+          height: '100vh',
+        }}
+      >
+        {renderNav()}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(17, 24, 39, 0.45)',
+            zIndex: 60,
+            display: 'flex',
+          }}
+        >
+          <aside
+            style={{
+              width: 260,
+              background: '#FFFFFF',
+              borderRight: '2px solid #111827',
+              height: '100%',
+            }}
+          >
+            {renderNav()}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        <header
+          data-doll-anchor="header"
+          style={{
+            background: '#FFFFFF',
+            borderBottom: '2px solid #111827',
+            padding: '14px 24px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 16,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="neo-btn"
+              style={{
+                padding: '6px 8px',
+                background: '#FFFFFF',
+                display: 'inline-flex',
+              }}
+              aria-label="Open menu"
+            >
+              <Menu size={18} />
+            </button>
+            <span style={{ fontWeight: 900, fontSize: 18, letterSpacing: '0.04em' }}>
+              {title}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            {onSearchChange && (
+              <div style={{ position: 'relative' }}>
+                <Search
+                  size={15}
+                  style={{
+                    position: 'absolute',
+                    left: 10,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    color: '#64748B',
+                  }}
+                />
+                <input
+                  className="neo-input font-mono-label"
+                  value={searchQuery}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  placeholder="SEARCH..."
+                  style={{ padding: '7px 12px 7px 32px', width: 200 }}
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleSound}
+              className="neo-box-sm"
+              style={{
+                width: 38,
+                height: 38,
+                display: 'grid',
+                placeItems: 'center',
+                background: muted ? '#F1F5F9' : '#FDE047',
+                cursor: 'pointer',
+                color: '#111827',
+              }}
+              title={muted ? 'Unmute 3D Doll Sound' : 'Mute 3D Doll Sound'}
+              aria-label="Toggle 3D Doll Sound"
+            >
+              {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
+            </button>
+
+            <Link
+              href="/dashboard/permissions"
+              className="neo-box-sm"
+              style={{
+                width: 38,
+                height: 38,
+                display: 'grid',
+                placeItems: 'center',
+                position: 'relative',
+                color: '#111827',
+              }}
+              aria-label="Permission notifications"
+            >
+              <Bell size={17} />
+              {pendingPermissionsCount > 0 && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: -6,
+                    right: -6,
+                    background: '#FB7185',
+                    color: '#111827',
+                    border: '2px solid #111827',
+                    fontSize: 10,
+                    fontWeight: 900,
+                    padding: '0 4px',
+                  }}
+                >
+                  {pendingPermissionsCount}
+                </span>
+              )}
+            </Link>
+
+            <div
+              className="neo-box-sm"
+              style={{
+                width: 38,
+                height: 38,
+                background: '#A78BFA',
+                color: '#FFFFFF',
+                display: 'grid',
+                placeItems: 'center',
+                fontWeight: 900,
+                fontSize: 13,
+              }}
+            >
+              AD
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="neo-btn"
+              style={{ background: '#FFFFFF', padding: '8px 12px', fontSize: 11 }}
+            >
+              <LogOut size={14} />
+              LOGOUT
+            </button>
+          </div>
+        </header>
+
+        <main style={{ padding: '24px', maxWidth: 1320, width: '100%' }}>
+          <div style={{ marginBottom: 8 }}>
+            <h1 style={{ margin: 0, fontSize: 28, fontWeight: 900, letterSpacing: '0.03em' }}>
+              {title}
+            </h1>
+            <span
+              className="font-mono-label"
+              style={{
+                display: 'inline-block',
+                marginTop: 6,
+                background: '#FEF08A',
+                padding: '2px 8px',
+                fontSize: 11,
+                fontWeight: 800,
+                letterSpacing: '0.05em',
+              }}
+            >
+              {subtitleTag}
+            </span>
+          </div>
+
+          <hr className="neo-dashed-hr" />
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}
