@@ -25,6 +25,17 @@ public sealed class LabGuardConfig
     /// Automatic idle logout timeout in minutes when EnforceKioskLock is true.
     /// </summary>
     public int IdleLogoutMinutes { get; set; } = 15;
+
+    /// <summary>
+    /// Optional GitHub repository ("owner/repo") for mandatory auto-updates via GitHub Releases.
+    /// Leave empty to disable auto-updates in local dev.
+    /// </summary>
+    public string GitHubRepo { get; set; } = string.Empty;
+
+    /// <summary>
+    /// How often (in minutes) to check GitHub Releases for a newer version.
+    /// </summary>
+    public int UpdateCheckIntervalMinutes { get; set; } = 5;
 }
 
 public sealed class StudentDto

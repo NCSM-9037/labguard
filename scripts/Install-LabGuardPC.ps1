@@ -8,7 +8,8 @@ param(
 
   [string]$PcName = $env:COMPUTERNAME,
   [string]$StudentUsername = "LabStudent",
-  [int]$IdleLogoutMinutes = 15
+  [int]$IdleLogoutMinutes = 15,
+  [string]$GitHubRepo = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,12 +30,14 @@ Copy-Item -Path "$PSScriptRoot\*" -Destination $installDir -Recurse -Force
 
 # Write production config
 $configObj = [ordered]@{
-  ServerBaseUrl          = $ServerBaseUrl.TrimEnd("/")
-  MachineToken           = $MachineToken.Trim()
-  PcName                 = $PcName
-  EnforceKioskLock       = $true
-  StudentWindowsUsername = $StudentUsername
-  IdleLogoutMinutes      = $IdleLogoutMinutes
+  ServerBaseUrl              = $ServerBaseUrl.TrimEnd("/")
+  MachineToken               = $MachineToken.Trim()
+  PcName                     = $PcName
+  EnforceKioskLock           = $true
+  StudentWindowsUsername     = $StudentUsername
+  IdleLogoutMinutes          = $IdleLogoutMinutes
+  GitHubRepo                 = $GitHubRepo.Trim()
+  UpdateCheckIntervalMinutes = 5
 }
 $configJson = $configObj | ConvertTo-Json -Depth 3
 Set-Content -Path (Join-Path $dataDir "config.json") -Value $configJson -Encoding UTF8

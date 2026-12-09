@@ -18,6 +18,7 @@ public sealed class PipeServerWorker : BackgroundService
     private readonly WindowsPolicyManager _policyManager;
     private readonly WebsiteBlockerManager _websiteBlocker;
     private readonly OfflineTelemetryQueue _offlineQueue;
+    private readonly GitHubAutoUpdater _updater;
     private readonly object _sessionLock = new();
     private string? _activeSessionId;
     private string _appliedBlocklistHash = string.Empty;
@@ -35,7 +36,8 @@ public sealed class PipeServerWorker : BackgroundService
         LabGuardConfig config,
         WindowsPolicyManager policyManager,
         WebsiteBlockerManager websiteBlocker,
-        OfflineTelemetryQueue offlineQueue)
+        OfflineTelemetryQueue offlineQueue,
+        GitHubAutoUpdater updater)
     {
         _logger = logger;
         _api = api;
@@ -43,6 +45,7 @@ public sealed class PipeServerWorker : BackgroundService
         _policyManager = policyManager;
         _websiteBlocker = websiteBlocker;
         _offlineQueue = offlineQueue;
+        _updater = updater;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -64,8 +67,9 @@ public sealed class PipeServerWorker : BackgroundService
         Task watchdogLoop = RunWatchdogLoopAsync(stoppingToken);
         Task permissionExpiryLoop = RunPermissionExpiryLoopAsync(stoppingToken);
         Task scheduleLoop = RunScheduleEvaluatorLoopAsync(stoppingToken);
+        Task autoUpdateLoop = RunAutoUpdateLoopAsync(stoppingToken);
 
-        await Task.WhenAll(pipeLoop, heartbeatLoop, watchdogLoop, permissionExpiryLoop, scheduleLoop);
+        await Task.WhenAll(pipeLoop, heartbeatLoop, watchdogLoop, permissionExpiryLoop, scheduleLoop, autoUpdateLoop);
     }
 
     private async Task RunPipeLoopAsync(CancellationToken ct)
@@ -158,6 +162,7 @@ public sealed class PipeServerWorker : BackgroundService
 
             case "set_password":
             {
+                if (TryGetUpdateLockRejection(out var updResp)) return updResp;
                 if (TryGetScheduleLockRejection(out var lockResp)) return lockResp;
                 var res = await _api.SetPasswordAsync(req.StudentId ?? "", req.Password ?? "", ct);
                 UpdateSessionIfSuccess(res);
@@ -166,6 +171,7 @@ public sealed class PipeServerWorker : BackgroundService
 
             case "login":
             {
+                if (TryGetUpdateLockRejection(out var updResp)) return updResp;
                 if (TryGetScheduleLockRejection(out var lockResp)) return lockResp;
                 var res = await _api.LoginAsync(req.StudentId ?? "", req.Password ?? "", ct);
                 UpdateSessionIfSuccess(res);
@@ -264,6 +270,7 @@ public sealed class PipeServerWorker : BackgroundService
                     watchId = _activeScreenWatchId;
                     watchStatus = _activeScreenWatchStatus;
                 }
+                var activeUpdate = _updater.GetCurrentUpdate();
                 var doc = JsonSerializer.SerializeToElement(new
                 {
                     active_session_id = sid,
@@ -284,6 +291,17 @@ public sealed class PipeServerWorker : BackgroundService
                         {
                             id = watchId,
                             status = watchStatus ?? "pending",
+                        },
+                    active_update = activeUpdate is null
+                        ? null
+                        : new
+                        {
+                            required = activeUpdate.Required,
+                            current_version = activeUpdate.CurrentVersion,
+                            target_version = activeUpdate.TargetVersion,
+                            status = activeUpdate.Status,
+                            message = activeUpdate.Message,
+                            error = activeUpdate.Error,
                         },
                 });
                 return new PipeResponse { Success = true, Data = doc };
@@ -510,6 +528,60 @@ public sealed class PipeServerWorker : BackgroundService
                 break;
             }
             _offlineQueue.Remove(id);
+        }
+    }
+
+    private bool TryGetUpdateLockRejection(out PipeResponse rejection)
+    {
+        var upd = _updater.GetCurrentUpdate();
+        if (upd is null || !upd.Required)
+        {
+            rejection = new PipeResponse { Success = true };
+            return false;
+        }
+
+        rejection = new PipeResponse
+        {
+            Success = false,
+            Error = $"System update ({upd.TargetVersion}) is required before using this PC.",
+            ErrorCode = "UPDATE_REQUIRED",
+        };
+        return true;
+    }
+
+    private async Task RunAutoUpdateLoopAsync(CancellationToken ct)
+    {
+        if (!_updater.IsEnabled) return;
+        await Task.Delay(TimeSpan.FromSeconds(5), ct);
+
+        while (!ct.IsCancellationRequested)
+        {
+            bool updateRequired = await _updater.CheckAndApplyUpdateAsync(ct);
+            if (updateRequired)
+            {
+                string? sidToLogout = null;
+                lock (_sessionLock)
+                {
+                    if (!string.IsNullOrEmpty(_activeSessionId))
+                    {
+                        sidToLogout = _activeSessionId;
+                        _activeSessionId = null;
+                        _forceLogoutReason = "shutdown";
+                    }
+                }
+                if (!string.IsNullOrEmpty(sidToLogout))
+                {
+                    ClearAllTemporaryPermissions();
+                    await _api.LogoutAsync(sidToLogout, "shutdown", ct);
+                    _offlineQueue.ClearActiveSession();
+                }
+                await Task.Delay(TimeSpan.FromSeconds(20), ct);
+            }
+            else
+            {
+                int mins = Math.Max(1, _config.UpdateCheckIntervalMinutes);
+                await Task.Delay(TimeSpan.FromMinutes(mins), ct);
+            }
         }
     }
 

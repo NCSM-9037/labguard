@@ -26,4 +26,11 @@ Copy-Item (Join-Path $PSScriptRoot "Revert-LabPolicies.ps1") $target -Force
 Copy-Item (Join-Path $PSScriptRoot "Install-LabGuardPC.ps1") $target -Force
 Copy-Item (Join-Path $PSScriptRoot "Uninstall-LabGuardPC.ps1") $target -Force
 
+$zipPath = Join-Path (Split-Path -Parent $target) "LabGuard-PC.zip"
+if (Test-Path $zipPath) {
+  Remove-Item $zipPath -Force
+}
+Compress-Archive -Path "$target\*" -DestinationPath $zipPath -CompressionLevel Optimal
+
 Write-Host "`nPublished lab installer bundle to: $target" -ForegroundColor Green
+Write-Host "Created GitHub Release zip asset:  $zipPath" -ForegroundColor Green

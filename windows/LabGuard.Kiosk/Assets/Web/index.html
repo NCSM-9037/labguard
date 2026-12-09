@@ -97,6 +97,21 @@
           </div>
         </div>
 
+        <!-- Mandatory GitHub Auto-Update Lock View -->
+        <div id="view-update-lock" class="view-section hidden">
+          <div class="update-lock-box">
+            <div class="update-lock-badge">SYSTEM UPDATE REQUIRED</div>
+            <h2 id="update-lock-title" class="schedule-lock-title">Updating LabGuard...</h2>
+            <p id="update-lock-version" class="update-lock-version">v1.0.0 &rarr; v1.0.1</p>
+            <div class="spinner" style="margin: 12px auto;"></div>
+            <p id="update-lock-status" class="schedule-lock-desc">Downloading update from GitHub...</p>
+            <p id="update-lock-error" class="update-lock-error hidden"></p>
+            <p class="schedule-lock-desc" style="margin-top: 8px; font-weight: 600;">
+              This computer will continue normal work automatically once the update finishes.
+            </p>
+          </div>
+        </div>
+
         <!-- Step 1: Select Batch -->
         <div id="view-batches" class="view-section hidden">
           <div class="input-group">

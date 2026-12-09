@@ -14,6 +14,7 @@ builder.Services.AddSingleton<CloudApiClient>();
 builder.Services.AddSingleton<WindowsPolicyManager>();
 builder.Services.AddSingleton<WebsiteBlockerManager>();
 builder.Services.AddSingleton<OfflineTelemetryQueue>();
+builder.Services.AddSingleton<GitHubAutoUpdater>();
 builder.Services.AddHostedService<PipeServerWorker>();
 
 IHost host = builder.Build();

@@ -1,0 +1,36 @@
+using System.Text.Json;
+using LabGuard.Shared.Updating;
+using Xunit;
+
+namespace LabGuard.Tests;
+
+public class GitHubUpdateEvaluatorTests
+{
+    [Fact]
+    public void IsUpdateAvailable_DetectsNewerSemVerTagsAccurately()
+    {
+        Assert.True(GitHubUpdateEvaluator.IsUpdateAvailable("1.0.0", "v1.0.1"));
+        Assert.True(GitHubUpdateEvaluator.IsUpdateAvailable("1.0.0", "v2.0.0"));
+        Assert.False(GitHubUpdateEvaluator.IsUpdateAvailable("1.0.1", "v1.0.1"));
+        Assert.False(GitHubUpdateEvaluator.IsUpdateAvailable("1.2.0", "v1.1.9"));
+        Assert.False(GitHubUpdateEvaluator.IsUpdateAvailable("1.0.0", null));
+        Assert.False(GitHubUpdateEvaluator.IsUpdateAvailable("1.0.0", "not-a-version"));
+    }
+
+    [Fact]
+    public void SelectZipAssetUrl_PrefersLabGuardPcZipOrFallsBackToFirstZip()
+    {
+        using var doc = JsonDocument.Parse("""
+        {
+          "tag_name": "v1.0.2",
+          "assets": [
+            { "name": "notes.txt", "browser_download_url": "https://example.com/notes.txt" },
+            { "name": "LabGuard-PC.zip", "browser_download_url": "https://github.com/org/repo/releases/download/v1.0.2/LabGuard-PC.zip" }
+          ]
+        }
+        """);
+
+        string? url = GitHubUpdateEvaluator.SelectZipAssetUrl(doc.RootElement);
+        Assert.Equal("https://github.com/org/repo/releases/download/v1.0.2/LabGuard-PC.zip", url);
+    }
+}

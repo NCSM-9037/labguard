@@ -496,6 +496,23 @@ public partial class MainWindow : Window
                     }
                 }
 
+                object? updatePayload = null;
+                if (resp.Data.Value.TryGetProperty("active_update", out var updEl) &&
+                    updEl.ValueKind == JsonValueKind.Object)
+                {
+                    updatePayload = JsonSerializer.Deserialize<JsonElement>(updEl.GetRawText());
+                    if (hasSession)
+                    {
+                        await LogoutAndLockAsync("shutdown");
+                    }
+                }
+
+                if (KioskWebView.CoreWebView2 is not null)
+                {
+                    KioskWebView.CoreWebView2.PostWebMessageAsJson(
+                        JsonSerializer.Serialize(new { type = "update_lock", update = updatePayload }));
+                }
+
                 string? incomingWatchId = null;
                 if (resp.Data.Value.TryGetProperty("active_screen_watch", out var swEl) &&
                     swEl.ValueKind == JsonValueKind.Object &&

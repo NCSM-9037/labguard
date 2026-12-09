@@ -250,13 +250,38 @@ async function loadBootstrap() {
 }
 
 let activeScheduleLock = null;
+let activeUpdateLock = null;
 
-function applyScheduleLockUi(lockInfo) {
-  const viewLock = document.getElementById('view-schedule-lock');
-  if (!viewLock) return;
+function applyLockViews() {
+  const viewSched = document.getElementById('view-schedule-lock');
+  const viewUpd = document.getElementById('view-update-lock');
+  if (!viewSched || !viewUpd) return;
 
-  const wasLocked = Boolean(activeScheduleLock);
-  activeScheduleLock = lockInfo || null;
+  if (activeUpdateLock && activeUpdateLock.required) {
+    document.getElementById('update-lock-title').textContent = 'System Update In Progress';
+    document.getElementById('update-lock-version').textContent =
+      `v${activeUpdateLock.current_version || '1.0.0'} → ${activeUpdateLock.target_version || 'latest'}`;
+    document.getElementById('update-lock-status').textContent =
+      activeUpdateLock.message || 'Downloading and applying mandatory update...';
+    const errEl = document.getElementById('update-lock-error');
+    if (activeUpdateLock.error) {
+      errEl.textContent = activeUpdateLock.error;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+
+    [els.viewLoading, els.viewBatches, els.viewStudents, els.viewPassword, viewSched].forEach((el) =>
+      el?.classList.add('hidden')
+    );
+    els.title.textContent = 'Update Required';
+    els.subtitle.textContent = 'Complete this update to continue.';
+    showError('');
+    viewUpd.classList.remove('hidden');
+    return;
+  }
+
+  viewUpd.classList.add('hidden');
 
   if (activeScheduleLock) {
     document.getElementById('sched-lock-title').textContent = activeScheduleLock.title || 'Scheduled Lock';
@@ -268,20 +293,38 @@ function applyScheduleLockUi(lockInfo) {
     els.title.textContent = 'Lab Locked';
     els.subtitle.textContent = 'Scheduled computer lock is active.';
     showError('');
-    viewLock.classList.remove('hidden');
+    viewSched.classList.remove('hidden');
   } else {
-    viewLock.classList.add('hidden');
-    if (wasLocked) {
-      resetToBatches();
-      renderBatches();
-    }
+    viewSched.classList.add('hidden');
+  }
+}
+
+function applyScheduleLockUi(lockInfo) {
+  const wasLocked = Boolean(activeScheduleLock || activeUpdateLock);
+  activeScheduleLock = lockInfo || null;
+  applyLockViews();
+  if (wasLocked && !activeScheduleLock && !activeUpdateLock) {
+    resetToBatches();
+    renderBatches();
+  }
+}
+
+function applyUpdateLockUi(updateInfo) {
+  const wasLocked = Boolean(activeScheduleLock || activeUpdateLock);
+  activeUpdateLock = updateInfo || null;
+  applyLockViews();
+  if (wasLocked && !activeScheduleLock && !activeUpdateLock) {
+    resetToBatches();
+    renderBatches();
   }
 }
 
 async function syncScheduleLockState() {
   const resp = await sendToHost('get_session_state');
   if (resp?.success && resp.data) {
-    applyScheduleLockUi(resp.data.active_schedule_lock ?? null);
+    activeScheduleLock = resp.data.active_schedule_lock ?? null;
+    activeUpdateLock = resp.data.active_update ?? null;
+    applyLockViews();
   }
 }
 
@@ -289,6 +332,8 @@ window.chrome?.webview?.addEventListener('message', (event) => {
   const msg = event.data;
   if (msg?.type === 'schedule_lock') {
     applyScheduleLockUi(msg.lock ?? null);
+  } else if (msg?.type === 'update_lock') {
+    applyUpdateLockUi(msg.update ?? null);
   }
 });
 

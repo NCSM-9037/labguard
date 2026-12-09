@@ -1,0 +1,41 @@
+name: Release LabGuard Windows Bundle
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Set AppVersion from tag
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v', 'V')
+          (Get-Content windows/LabGuard.Shared/Constants.cs) -replace 'AppVersion = "[^"]+"', "AppVersion = `"$ver`"" |
+            Set-Content windows/LabGuard.Shared/Constants.cs
+
+      - name: Run Windows Unit Tests
+        run: dotnet test windows/LabGuard.Tests/LabGuard.Tests.csproj
+
+      - name: Publish LabGuard-PC.zip
+        shell: pwsh
+        run: .\scripts\Publish-LabGuardWindows.ps1
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/LabGuard-PC.zip
+          generate_release_notes: true
