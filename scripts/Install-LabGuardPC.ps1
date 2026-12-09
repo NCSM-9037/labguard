@@ -7,7 +7,7 @@ param(
   [string]$MachineToken,
 
   [string]$PcName = $env:COMPUTERNAME,
-  [string]$StudentUsername = "LabStudent",
+  [string]$StudentUsername = "",
   [int]$IdleLogoutMinutes = 15,
   [string]$GitHubRepo = ""
 )
@@ -16,7 +16,26 @@ $ErrorActionPreference = "Stop"
 $installDir = "C:\Program Files\LabGuard"
 $dataDir = "C:\ProgramData\LabGuard"
 
-Write-Host "Installing LabGuard for PC '$PcName'..." -ForegroundColor Cyan
+# Auto-detect a non-built-in student account if -StudentUsername was not specified
+if ([string]::IsNullOrWhiteSpace($StudentUsername)) {
+  $excluded = @("Administrator", "Guest", "DefaultAccount", "WDAGUtilityAccount")
+  $candidates = Get-LocalUser | Where-Object { $_.Enabled -and ($excluded -notcontains $_.Name) }
+  $adminMembers = (Get-LocalGroupMember -Group "Administrators" -ErrorAction SilentlyContinue).Name
+  $nonAdmin = $candidates | Where-Object {
+    $uName = $_.Name
+    -not ($adminMembers -contains "$env:COMPUTERNAME\$uName" -or $adminMembers -contains $uName)
+  }
+  if ($nonAdmin.Count -eq 1) {
+    $StudentUsername = $nonAdmin[0].Name
+  } elseif ($candidates.Count -eq 1) {
+    $StudentUsername = $candidates[0].Name
+  } else {
+    $names = ($candidates | ForEach-Object { $_.Name }) -join ", "
+    throw "Multiple local accounts found ($names). Please pass -StudentUsername `"<AccountName>`"."
+  }
+}
+
+Write-Host "Installing LabGuard for PC '$PcName' (Student Windows account: '$StudentUsername')..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
 

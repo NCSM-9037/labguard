@@ -4,10 +4,21 @@ Applies OS-level Windows 10 Pro restrictions strictly to the shared LabStudent S
 Run as Administrator on laboratory computers during deployment (never on your dev account).
 #>
 param(
-    [string]$StudentUsername = "LabStudent"
+    [string]$StudentUsername = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($StudentUsername)) {
+    $cfgPath = "C:\ProgramData\LabGuard\config.json"
+    if (Test-Path $cfgPath) {
+        $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        $StudentUsername = $cfg.StudentWindowsUsername
+    }
+}
+if ([string]::IsNullOrWhiteSpace($StudentUsername)) {
+    throw "Specify -StudentUsername `"<WindowsAccountName>`" (e.g. Student or User)."
+}
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw "Please run this script in an elevated Administrator PowerShell window."

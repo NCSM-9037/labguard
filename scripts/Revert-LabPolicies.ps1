@@ -4,10 +4,21 @@ Cleanly reverts all LabGuard Windows 10 Pro policies for the LabStudent account 
 Run as Administrator.
 #>
 param(
-    [string]$StudentUsername = "LabStudent"
+    [string]$StudentUsername = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($StudentUsername)) {
+    $cfgPath = "C:\ProgramData\LabGuard\config.json"
+    if (Test-Path $cfgPath) {
+        $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        $StudentUsername = $cfg.StudentWindowsUsername
+    }
+}
+if ([string]::IsNullOrWhiteSpace($StudentUsername)) {
+    throw "Specify -StudentUsername `"<WindowsAccountName>`"."
+}
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw "Please run this script in an elevated Administrator PowerShell window."

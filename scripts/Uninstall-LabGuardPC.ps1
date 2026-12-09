@@ -1,9 +1,16 @@
 #Requires -RunAsAdministrator
 param(
-  [string]$StudentUsername = "LabStudent"
+  [string]$StudentUsername = ""
 )
 
 $ErrorActionPreference = "Continue"
+if ([string]::IsNullOrWhiteSpace($StudentUsername)) {
+  $cfgPath = "C:\ProgramData\LabGuard\config.json"
+  if (Test-Path $cfgPath) {
+    $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    $StudentUsername = $cfg.StudentWindowsUsername
+  }
+}
 Write-Host "Removing LabGuard from this PC..." -ForegroundColor Yellow
 
 Stop-Process -Name "LabGuard.Kiosk" -Force -ErrorAction SilentlyContinue
