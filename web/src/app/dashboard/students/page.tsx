@@ -6,8 +6,10 @@ import {
   Archive,
   BarChart3,
   Download,
+  FileSpreadsheet,
   FolderPlus,
   KeyRound,
+  Pencil,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -35,6 +37,13 @@ export default function StudentsPage() {
   // Management panels
   const [showBatchPanel, setShowBatchPanel] = useState(false);
   const [newBatchName, setNewBatchName] = useState('');
+  const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
+  const [editingBatchName, setEditingBatchName] = useState('');
+
+  // Bulk password modal for a batch
+  const [bulkPwBatch, setBulkPwBatch] = useState<BatchSummary | null>(null);
+  const [bulkPwValue, setBulkPwValue] = useState('');
+  const [bulkPwOverwrite, setBulkPwOverwrite] = useState(false);
 
   const [showAddStudentPanel, setShowAddStudentPanel] = useState(false);
   const [addBatchId, setAddBatchId] = useState('');
@@ -42,8 +51,9 @@ export default function StudentsPage() {
   const [addFullName, setAddFullName] = useState('');
   const [addPassword, setAddPassword] = useState('');
 
-  // Bulk CSV import modal
+  // Bulk Excel / CSV import modal
   const [showCsvModal, setShowCsvModal] = useState(false);
+  const [importExcelFile, setImportExcelFile] = useState<File | null>(null);
   const [csvText, setCsvText] = useState(
     'roll_no,full_name,password,batch_name\nCS101,Ananya Menon,lab1234,BCA 2026\nCS102,Vikram Das,,BCA 2026'
   );
@@ -182,9 +192,85 @@ export default function StudentsPage() {
   const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    setCsvText(text);
     setCsvResult(null);
+    if (file.name.toLowerCase().endsWith('.xlsx')) {
+      setImportExcelFile(file);
+    } else {
+      setImportExcelFile(null);
+      const text = await file.text();
+      setCsvText(text);
+    }
+  };
+
+  const handleRenameBatch = async (batchId: string) => {
+    setBanner(null);
+    const res = await fetch(`/api/admin/batches/${batchId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: editingBatchName }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setBanner({ type: 'err', text: data.error || 'Could not rename batch.' });
+      return;
+    }
+    setEditingBatchId(null);
+    setEditingBatchName('');
+    setBanner({ type: 'ok', text: `Batch renamed to "${data.batch.name}".` });
+    await loadData();
+  };
+
+  const handleDeleteBatch = async (b: BatchSummary) => {
+    if (
+      !window.confirm(
+        `Delete batch "${b.name}" and remove all ${b.student_count} student(s) in it? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setBanner(null);
+    const res = await fetch(`/api/admin/batches/${b.id}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) {
+      setBanner({ type: 'err', text: data.error || 'Could not delete batch.' });
+      return;
+    }
+    setBanner({
+      type: 'ok',
+      text: `Deleted batch "${data.name}" (${data.deleted_students} students removed).`,
+    });
+    await loadData();
+  };
+
+  const handleBulkPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkPwBatch) return;
+    setBanner(null);
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/admin/batches/${bulkPwBatch.id}/bulk-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          password: bulkPwValue,
+          overwrite_existing: bulkPwOverwrite,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner({ type: 'err', text: data.error || 'Could not apply bulk password.' });
+        return;
+      }
+      setBanner({
+        type: 'ok',
+        text: `Updated password for ${data.updated_count} student(s) in "${data.batch_name}".`,
+      });
+      setBulkPwBatch(null);
+      setBulkPwValue('');
+      await loadData();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleDownloadSampleCsv = () => {
@@ -207,17 +293,28 @@ export default function StudentsPage() {
     setBanner(null);
 
     try {
-      const res = await fetch('/api/admin/students/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          csv_text: csvText,
-          default_batch_id: csvDefaultBatchId || null,
-        }),
-      });
+      let res: Response;
+      if (importExcelFile) {
+        const fd = new FormData();
+        fd.append('file', importExcelFile);
+        if (csvDefaultBatchId) fd.append('default_batch_id', csvDefaultBatchId);
+        res = await fetch('/api/admin/students/import', {
+          method: 'POST',
+          body: fd,
+        });
+      } else {
+        res = await fetch('/api/admin/students/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            csv_text: csvText,
+            default_batch_id: csvDefaultBatchId || null,
+          }),
+        });
+      }
       const data = await res.json();
       if (!res.ok) {
-        setBanner({ type: 'err', text: data.error || 'CSV import failed.' });
+        setBanner({ type: 'err', text: data.error || 'Import failed.' });
         return;
       }
       setCsvResult(data);
@@ -376,13 +473,14 @@ export default function StudentsPage() {
             type="button"
             onClick={() => {
               setCsvResult(null);
+              setImportExcelFile(null);
               setShowCsvModal(true);
             }}
             className="neo-btn"
             style={{ background: '#A7F3D0', padding: '8px 13px', fontSize: 11, fontWeight: 900, display: 'inline-flex', alignItems: 'center', gap: 6 }}
           >
             <Upload size={14} />
-            BULK CSV IMPORT
+            IMPORT EXCEL / CSV
           </button>
 
           <button
@@ -524,18 +622,77 @@ export default function StudentsPage() {
                 style={{
                   border: '2px solid #111827',
                   background: b.is_active ? '#FFFFFF' : '#F3F4F6',
-                  padding: '8px 12px',
+                  padding: '10px 12px',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: 10,
+                  flexWrap: 'wrap',
+                  gap: 8,
                 }}
               >
-                <div>
-                  <div style={{ fontWeight: 900, fontSize: 13 }}>{b.name}</div>
-                  <div className="font-mono-label" style={{ fontSize: 10, color: '#4B5563' }}>
-                    {b.student_count} students · {b.is_active ? 'ACTIVE' : 'ARCHIVED'}
+                {editingBatchId === b.id ? (
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      value={editingBatchName}
+                      onChange={(e) => setEditingBatchName(e.target.value)}
+                      className="neo-input"
+                      style={{ padding: '4px 8px', fontSize: 12, width: 150 }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleRenameBatch(b.id)}
+                      className="neo-btn"
+                      style={{ background: '#A7F3D0', padding: '4px 8px', fontSize: 10, fontWeight: 900 }}
+                    >
+                      SAVE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingBatchId(null)}
+                      className="neo-btn"
+                      style={{ background: '#FFFFFF', padding: '4px 8px', fontSize: 10, fontWeight: 800 }}
+                    >
+                      CANCEL
+                    </button>
                   </div>
-                </div>
+                ) : (
+                  <div>
+                    <div style={{ fontWeight: 900, fontSize: 13 }}>{b.name}</div>
+                    <div className="font-mono-label" style={{ fontSize: 10, color: '#4B5563' }}>
+                      {b.student_count} students · {b.is_active ? 'ACTIVE' : 'ARCHIVED'}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingBatchId(b.id);
+                    setEditingBatchName(b.name);
+                  }}
+                  className="neo-btn"
+                  style={{ background: '#FFFFFF', padding: '4px 8px', fontSize: 10, fontWeight: 900, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  title="Rename batch"
+                >
+                  <Pencil size={12} />
+                  RENAME
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkPwBatch(b);
+                    setBulkPwValue('');
+                    setBulkPwOverwrite(false);
+                  }}
+                  className="neo-btn"
+                  style={{ background: '#DDD6FE', padding: '4px 8px', fontSize: 10, fontWeight: 900, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  title="Set password for students in this batch"
+                >
+                  <KeyRound size={12} />
+                  BULK PASSWORD
+                </button>
+
                 <button
                   type="button"
                   onClick={() => handleToggleBatch(b)}
@@ -544,6 +701,17 @@ export default function StudentsPage() {
                 >
                   {b.is_active ? <Archive size={12} /> : <RotateCcw size={12} />}
                   {b.is_active ? 'ARCHIVE' : 'RESTORE'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleDeleteBatch(b)}
+                  className="neo-btn"
+                  style={{ background: '#FECACA', padding: '4px 8px', fontSize: 10, fontWeight: 900, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  title="Delete batch and all its students"
+                >
+                  <Trash2 size={12} />
+                  DELETE
                 </button>
               </div>
             ))}
@@ -705,28 +873,55 @@ export default function StudentsPage() {
             style={{ width: '100%', maxWidth: 620, maxHeight: '90vh', overflowY: 'auto', padding: 22, background: '#FFFFFF' }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 900 }}>BULK CSV STUDENT IMPORT</h3>
-              <button
-                type="button"
-                onClick={handleDownloadSampleCsv}
-                className="neo-btn"
-                style={{ background: '#F3F4F6', padding: '6px 10px', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 5 }}
-              >
-                <Download size={13} />
-                SAMPLE CSV
-              </button>
+              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 900 }}>BULK EXCEL / CSV STUDENT IMPORT</h3>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <a
+                  href="/api/admin/students/sample-excel"
+                  className="neo-btn"
+                  style={{ background: '#FDE047', color: '#111827', textDecoration: 'none', padding: '6px 10px', fontSize: 11, fontWeight: 900, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  <FileSpreadsheet size={13} />
+                  SAMPLE EXCEL (.XLSX)
+                </a>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleCsv}
+                  className="neo-btn"
+                  style={{ background: '#F3F4F6', padding: '6px 10px', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  <Download size={13} />
+                  SAMPLE CSV
+                </button>
+              </div>
             </div>
 
             <p style={{ fontSize: 12.5, color: '#4B5563', marginBottom: 12 }}>
-              Columns supported: <code>roll_no,full_name,password,batch_name</code>. Leave <code>password</code> blank for first-login setup, or enter at least 4 characters to pre-assign passwords.
+              Columns supported: <code>roll_no, full_name, password, batch_name</code>. Upload an <strong>.xlsx</strong> Excel file or <strong>.csv</strong> file. Leave <code>password</code> blank for first-login setup, or enter at least 4 characters.
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 12 }}>
               <div>
                 <label className="font-mono-label" style={{ display: 'block', fontSize: 10, fontWeight: 800, marginBottom: 4 }}>
-                  UPLOAD .CSV FILE
+                  UPLOAD .XLSX OR .CSV FILE
                 </label>
-                <input type="file" accept=".csv,text/csv" onChange={handleCsvFileChange} style={{ fontSize: 12 }} />
+                <input
+                  type="file"
+                  accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  onChange={handleCsvFileChange}
+                  style={{ fontSize: 12 }}
+                />
+                {importExcelFile && (
+                  <div style={{ marginTop: 4, fontSize: 11, fontWeight: 800, color: '#047857' }}>
+                    Excel ready: {importExcelFile.name}
+                    <button
+                      type="button"
+                      onClick={() => setImportExcelFile(null)}
+                      style={{ marginLeft: 8, textDecoration: 'underline', background: 'none', border: 'none', cursor: 'pointer', fontSize: 11 }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
               </div>
               <div>
                 <label className="font-mono-label" style={{ display: 'block', fontSize: 10, fontWeight: 800, marginBottom: 4 }}>
@@ -746,17 +941,21 @@ export default function StudentsPage() {
               </div>
             </div>
 
-            <label className="font-mono-label" style={{ display: 'block', fontSize: 10, fontWeight: 800, marginBottom: 4 }}>
-              CSV CONTENT
-            </label>
-            <textarea
-              rows={7}
-              required
-              value={csvText}
-              onChange={(e) => setCsvText(e.target.value)}
-              className="neo-input font-mono-label"
-              style={{ width: '100%', padding: 10, fontSize: 12, marginBottom: 12 }}
-            />
+            {!importExcelFile && (
+              <>
+                <label className="font-mono-label" style={{ display: 'block', fontSize: 10, fontWeight: 800, marginBottom: 4 }}>
+                  OR PASTE CSV CONTENT
+                </label>
+                <textarea
+                  rows={7}
+                  required
+                  value={csvText}
+                  onChange={(e) => setCsvText(e.target.value)}
+                  className="neo-input font-mono-label"
+                  style={{ width: '100%', padding: 10, fontSize: 12, marginBottom: 12 }}
+                />
+              </>
+            )}
 
             {csvResult && (
               <div
@@ -802,6 +1001,79 @@ export default function StudentsPage() {
                 style={{ background: '#A7F3D0', padding: '8px 16px', fontSize: 12, fontWeight: 900 }}
               >
                 {csvImporting ? 'IMPORTING...' : 'IMPORT STUDENTS'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Bulk Batch Password Modal */}
+      {bulkPwBatch && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(17, 24, 39, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+            zIndex: 50,
+          }}
+        >
+          <form
+            onSubmit={handleBulkPasswordSubmit}
+            className="neo-box"
+            style={{ width: '100%', maxWidth: 440, padding: 22, background: '#FFFFFF' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+              <KeyRound size={20} />
+              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 900 }}>
+                BULK PASSWORD: {bulkPwBatch.name.toUpperCase()}
+              </h3>
+            </div>
+            <p style={{ fontSize: 12.5, color: '#4B5563', marginBottom: 12 }}>
+              Set a common login password for students in <strong>{bulkPwBatch.name}</strong> ({bulkPwBatch.student_count} total).
+            </p>
+            <div style={{ marginBottom: 12 }}>
+              <label className="font-mono-label" style={{ display: 'block', fontSize: 10, fontWeight: 800, marginBottom: 4 }}>
+                NEW PASSWORD (MIN 4 CHARS)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={4}
+                value={bulkPwValue}
+                onChange={(e) => setBulkPwValue(e.target.value)}
+                placeholder="e.g. bca2026"
+                className="neo-input"
+                style={{ width: '100%', padding: '8px 10px', fontSize: 13 }}
+              />
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 700, marginBottom: 16, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={bulkPwOverwrite}
+                onChange={(e) => setBulkPwOverwrite(e.target.checked)}
+              />
+              Overwrite students who already have a password
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button
+                type="button"
+                onClick={() => setBulkPwBatch(null)}
+                className="neo-btn"
+                style={{ background: '#FFFFFF', padding: '8px 14px', fontSize: 12, fontWeight: 800 }}
+              >
+                CANCEL
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="neo-btn"
+                style={{ background: '#DDD6FE', padding: '8px 16px', fontSize: 12, fontWeight: 900 }}
+              >
+                {submitting ? 'APPLYING...' : 'APPLY BULK PASSWORD'}
               </button>
             </div>
           </form>

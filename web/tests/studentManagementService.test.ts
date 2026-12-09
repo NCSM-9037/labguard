@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { verifyStudentPassword } from '../src/lib/security';
 import {
   addSingleStudent,
+  buildSampleStudentsExcelBuffer,
+  deleteLabBatch,
   importStudentsFromCsv,
+  importStudentsFromExcel,
   parseStudentCsv,
+  renameLabBatch,
+  setBatchBulkPassword,
 } from '../src/lib/studentManagementService';
 import type {
   BatchSummary,
@@ -47,6 +52,33 @@ class FakeStudentMgmtRepo implements StudentManagementRepository {
     if (!b) return null;
     b.is_active = isActive;
     return b;
+  }
+
+  async renameBatch(id: string, newName: string) {
+    const b = this.batches.find((x) => x.id === id);
+    if (!b) return null;
+    b.name = newName;
+    return b;
+  }
+
+  async deleteBatch(id: string) {
+    const idx = this.batches.findIndex((x) => x.id === id);
+    if (idx === -1) return null;
+    const [b] = this.batches.splice(idx, 1);
+    const before = this.students.length;
+    this.students = this.students.filter((s) => s.batch_id !== id);
+    return { id: b.id, name: b.name, deleted_students: before - this.students.length };
+  }
+
+  async setBatchBulkPassword(batchId: string, passwordHash: string, overwriteExisting: boolean) {
+    let count = 0;
+    for (const s of this.students) {
+      if (s.batch_id !== batchId) continue;
+      if (!overwriteExisting && s.password_hash !== null) continue;
+      s.password_hash = passwordHash;
+      count++;
+    }
+    return count;
   }
 
   async findStudentByBatchAndRoll(batchId: string, rollNo: string) {
@@ -137,5 +169,28 @@ describe('studentManagementService & CSV import', () => {
     const neha = repo.students.find((s) => s.roll_no === 'CS102');
     expect(neha?.password_hash).toBeTruthy();
     expect(await verifyStudentPassword('neha2026', neha!.password_hash!)).toBe(true);
+  });
+
+  it('supports batch rename, bulk password assignment, batch deletion, and Excel sample import round-trip', async () => {
+    const repo = new FakeStudentMgmtRepo();
+    const sampleBuf = await buildSampleStudentsExcelBuffer();
+    const imported = await importStudentsFromExcel(repo, { buffer: sampleBuf });
+    expect(imported.created_count).toBe(2);
+    expect(imported.with_password_count).toBe(1);
+
+    // Rename batch
+    const renamed = await renameLabBatch(repo, 'b-1', 'BCA 2026-A');
+    expect(renamed.name).toBe('BCA 2026-A');
+
+    // Bulk password only to students without a password (CS102 Vikram Das)
+    const pwRes = await setBatchBulkPassword(repo, 'b-1', 'batch99', false);
+    expect(pwRes.updated_count).toBe(1);
+    const vikram = repo.students.find((s) => s.roll_no === 'CS102');
+    expect(await verifyStudentPassword('batch99', vikram!.password_hash!)).toBe(true);
+
+    // Delete batch removes all students in that batch
+    const delRes = await deleteLabBatch(repo, 'b-1');
+    expect(delRes.deleted_students).toBe(2);
+    expect(repo.students).toHaveLength(0);
   });
 });

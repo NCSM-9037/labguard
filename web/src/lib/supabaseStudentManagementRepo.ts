@@ -78,6 +78,55 @@ export class SupabaseStudentManagementRepository implements StudentManagementRep
     return data as { id: string; name: string; is_active: boolean } | null;
   }
 
+  async renameBatch(id: string, newName: string) {
+    const { data, error } = await this.db
+      .from('batches')
+      .update({ name: newName })
+      .eq('id', id)
+      .select('id, name, is_active')
+      .maybeSingle();
+
+    if (error) throw new Error(error.message);
+    return data as { id: string; name: string; is_active: boolean } | null;
+  }
+
+  async deleteBatch(id: string) {
+    const { count } = await this.db
+      .from('students')
+      .select('id', { count: 'exact', head: true })
+      .eq('batch_id', id);
+
+    const { data, error } = await this.db
+      .from('batches')
+      .delete()
+      .eq('id', id)
+      .select('id, name')
+      .maybeSingle();
+
+    if (error) throw new Error(error.message);
+    if (!data) return null;
+    return {
+      id: (data as Record<string, unknown>).id as string,
+      name: (data as Record<string, unknown>).name as string,
+      deleted_students: count ?? 0,
+    };
+  }
+
+  async setBatchBulkPassword(batchId: string, passwordHash: string, overwriteExisting: boolean) {
+    let query = this.db
+      .from('students')
+      .update({ password_hash: passwordHash, failed_attempts: 0, locked_until: null })
+      .eq('batch_id', batchId);
+
+    if (!overwriteExisting) {
+      query = query.is('password_hash', null);
+    }
+
+    const { data, error } = await query.select('id');
+    if (error) throw new Error(error.message);
+    return data?.length ?? 0;
+  }
+
   async findStudentByBatchAndRoll(batchId: string, rollNo: string) {
     const { data, error } = await this.db
       .from('students')
