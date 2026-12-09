@@ -25,6 +25,8 @@ Copy-Item (Join-Path $PSScriptRoot "Apply-LabPolicies.ps1") $target -Force
 Copy-Item (Join-Path $PSScriptRoot "Revert-LabPolicies.ps1") $target -Force
 Copy-Item (Join-Path $PSScriptRoot "Install-LabGuardPC.ps1") $target -Force
 Copy-Item (Join-Path $PSScriptRoot "Uninstall-LabGuardPC.ps1") $target -Force
+Copy-Item (Join-Path $PSScriptRoot "Install-LabGuardUserMode.ps1") $target -Force
+Copy-Item (Join-Path $PSScriptRoot "Uninstall-LabGuardUserMode.ps1") $target -Force
 
 $zipPath = Join-Path (Split-Path -Parent $target) "LabGuard-PC.zip"
 if (Test-Path $zipPath) {
