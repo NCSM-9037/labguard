@@ -608,7 +608,7 @@ export default function StudentsPage() {
               onChange={(e) => setNewBatchName(e.target.value)}
               placeholder="New batch name (e.g. MCA 2026)"
               className="neo-input"
-              style={{ minWidth: 260, padding: '8px 10px', fontSize: 13 }}
+              style={{ flex: '1 1 220px', minWidth: 0, padding: '8px 10px', fontSize: 13 }}
             />
             <button type="submit" className="neo-btn" style={{ background: '#BFDBFE', padding: '8px 14px', fontSize: 12, fontWeight: 900 }}>
               CREATE BATCH
@@ -899,7 +899,7 @@ export default function StudentsPage() {
               Columns supported: <code>roll_no, full_name, password, batch_name</code>. Upload an <strong>.xlsx</strong> Excel file or <strong>.csv</strong> file. Leave <code>password</code> blank for first-login setup, or enter at least 4 characters.
             </p>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: 10, marginBottom: 12 }}>
               <div>
                 <label className="font-mono-label" style={{ display: 'block', fontSize: 10, fontWeight: 800, marginBottom: 4 }}>
                   UPLOAD .XLSX OR .CSV FILE

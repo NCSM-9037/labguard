@@ -226,6 +226,7 @@ export function AdminShell({
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div
+          onClick={() => setMobileMenuOpen(false)}
           style={{
             position: 'fixed',
             inset: 0,
@@ -235,8 +236,9 @@ export function AdminShell({
           }}
         >
           <aside
+            onClick={(e) => e.stopPropagation()}
             style={{
-              width: 260,
+              width: 'min(270px, 85vw)',
               background: '#FFFFFF',
               borderRight: '2px solid #111827',
               height: '100%',
@@ -249,41 +251,38 @@ export function AdminShell({
 
       {/* Main Content */}
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        <header
-          data-doll-anchor="header"
-          style={{
-            background: '#FFFFFF',
-            borderBottom: '2px solid #111827',
-            padding: '14px 24px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 16,
-            flexWrap: 'wrap',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <header data-doll-anchor="header" className="admin-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="neo-btn"
+              className="neo-btn mobile-menu-btn"
               style={{
                 padding: '6px 8px',
                 background: '#FFFFFF',
-                display: 'inline-flex',
               }}
               aria-label="Open menu"
             >
               <Menu size={18} />
             </button>
-            <span style={{ fontWeight: 900, fontSize: 18, letterSpacing: '0.04em' }}>
+            <span
+              className="admin-header-title-text"
+              style={{
+                fontWeight: 900,
+                fontSize: 18,
+                letterSpacing: '0.04em',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
               {title}
             </span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="admin-header-actions">
             {onSearchChange && (
-              <div style={{ position: 'relative' }}>
+              <div className="admin-header-search-wrap" style={{ position: 'relative' }}>
                 <Search
                   size={15}
                   style={{
@@ -295,11 +294,10 @@ export function AdminShell({
                   }}
                 />
                 <input
-                  className="neo-input font-mono-label"
+                  className="neo-input font-mono-label admin-header-search"
                   value={searchQuery}
                   onChange={(e) => onSearchChange(e.target.value)}
                   placeholder="SEARCH..."
-                  style={{ padding: '7px 12px 7px 32px', width: 200 }}
                 />
               </div>
             )}
@@ -377,16 +375,17 @@ export function AdminShell({
               onClick={handleLogout}
               className="neo-btn"
               style={{ background: '#FFFFFF', padding: '8px 12px', fontSize: 11 }}
+              aria-label="Logout"
             >
               <LogOut size={14} />
-              LOGOUT
+              <span className="admin-logout-label">LOGOUT</span>
             </button>
           </div>
         </header>
 
-        <main style={{ padding: '24px', maxWidth: 1320, width: '100%' }}>
+        <main className="admin-main">
           <div style={{ marginBottom: 8 }}>
-            <h1 style={{ margin: 0, fontSize: 28, fontWeight: 900, letterSpacing: '0.03em' }}>
+            <h1 className="admin-page-title">
               {title}
             </h1>
             <span

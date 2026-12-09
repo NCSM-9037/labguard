@@ -369,13 +369,13 @@ function ScreensViewerInner() {
           gap: 12,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flex: '1 1 280px' }}>
           <Monitor size={18} />
           <select
             value={selectedPcId}
             onChange={(e) => setSelectedPcId(e.target.value)}
             className="neo-input"
-            style={{ minWidth: 260, padding: '8px 10px', fontSize: 13, fontWeight: 800 }}
+            style={{ minWidth: 'min(100%, 240px)', flex: '1 1 220px', padding: '8px 10px', fontSize: 13, fontWeight: 800 }}
           >
             {filteredPcs.map((pc) => (
               <option key={pc.id} value={pc.id}>

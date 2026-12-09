@@ -166,7 +166,7 @@ export default function PermissionsPage() {
                     flexWrap: 'wrap',
                   }}
                 >
-                  <div style={{ flex: 1, minWidth: 260 }}>
+                  <div style={{ flex: '1 1 240px', minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                       <span
                         className="font-mono-label"
@@ -226,7 +226,8 @@ export default function PermissionsPage() {
                         display: 'flex',
                         flexDirection: 'column',
                         gap: 8,
-                        minWidth: 260,
+                        flex: '1 1 240px',
+                        minWidth: 0,
                       }}
                     >
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>

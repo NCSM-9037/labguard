@@ -169,8 +169,8 @@ export default function ComputersMonitoringPage() {
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
-            gap: 18,
+            gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))',
+            gap: 16,
           }}
         >
           {filtered.map((pc, idx) => {

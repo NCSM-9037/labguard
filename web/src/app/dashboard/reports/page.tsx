@@ -128,7 +128,7 @@ function StudentReportsInner() {
                 value={studentId}
                 onChange={(e) => setStudentId(e.target.value)}
                 className="neo-input"
-                style={{ minWidth: 230, padding: '7px 10px', fontSize: 12, fontWeight: 700 }}
+                style={{ minWidth: 'min(100%, 230px)', width: '100%', padding: '7px 10px', fontSize: 12, fontWeight: 700 }}
               >
                 <option value="">All Students (Leaderboard)</option>
                 {students
@@ -309,7 +309,7 @@ function StudentReportsInner() {
           </div>
 
           {/* Apps & Websites Breakdown */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 16 }}>
             <div className="neo-box" style={{ padding: 16 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
                 <AppWindow size={16} />
