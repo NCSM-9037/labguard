@@ -35,7 +35,7 @@ public sealed class LabGuardConfig
     /// <summary>
     /// How often (in minutes) to check GitHub Releases for a newer version.
     /// </summary>
-    public int UpdateCheckIntervalMinutes { get; set; } = 5;
+    public int UpdateCheckIntervalMinutes { get; set; } = 2;
 }
 
 public sealed class StudentDto

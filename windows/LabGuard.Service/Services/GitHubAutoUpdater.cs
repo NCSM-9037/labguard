@@ -71,55 +71,130 @@ public sealed class GitHubAutoUpdater
             if (_installerLaunched) return true;
         }
 
+        string dataRoot = RuntimePathResolver.ResolveDataDirectory(
+            AppContext.BaseDirectory,
+            @"C:\ProgramData\LabGuard");
+        string baseWorkDir = Path.Combine(dataRoot, "updates");
+        string resumeFlagPath = Path.Combine(baseWorkDir, "resume-update.flag");
+        string stagingDir = Path.Combine(baseWorkDir, "staging");
+        string lockMarkerPath = Path.Combine(Path.GetTempPath(), LabGuardConstants.UpdateLockFileName);
+
+        // Recover cleanly if a previous update was interrupted by a PC restart/power loss
+        if (File.Exists(resumeFlagPath))
+        {
+            string pendingTag = (await File.ReadAllTextAsync(resumeFlagPath, ct)).Trim();
+            bool stillNeedsInstall = !string.IsNullOrWhiteSpace(pendingTag)
+                && GitHubUpdateEvaluator.IsUpdateAvailable(LabGuardConstants.AppVersion, pendingTag)
+                && Directory.Exists(stagingDir)
+                && Directory.EnumerateFileSystemEntries(stagingDir).Any();
+
+            if (stillNeedsInstall)
+            {
+                _logger.LogWarning("Resuming previously interrupted LabGuard update to {Tag} from staging.", pendingTag);
+                SetState(pendingTag, "installing", $"Resuming interrupted update {pendingTag}...", null);
+                if (onUpdateStarting is not null)
+                {
+                    await onUpdateStarting();
+                }
+
+                LaunchDetachedInstaller(stagingDir, AppContext.BaseDirectory.TrimEnd('\\'), baseWorkDir, resumeFlagPath);
+                lock (_lock) { _installerLaunched = true; }
+                return true;
+            }
+
+            // Previous update already completed before restart — clean up leftover markers/staging
+            try { File.Delete(resumeFlagPath); } catch { }
+            try { if (File.Exists(lockMarkerPath)) File.Delete(lockMarkerPath); } catch { }
+            try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
+        }
+
         string repo = _config.GitHubRepo.Trim().Trim('/');
 
         try
         {
-            var (tagName, zipUrl) = await ResolveLatestReleaseAsync(repo, ct);
+            var (tagName, fullZipUrl) = await ResolveLatestReleaseAsync(repo, ct);
             if (!GitHubUpdateEvaluator.IsUpdateAvailable(LabGuardConstants.AppVersion, tagName))
             {
                 lock (_lock) { _currentUpdate = null; }
                 return false;
             }
 
-            if (string.IsNullOrEmpty(zipUrl))
+            if (string.IsNullOrEmpty(fullZipUrl))
             {
                 return false;
             }
 
-            // Confirm the release ZIP actually finished uploading before locking the PC into update mode
-            using var headReq = new HttpRequestMessage(HttpMethod.Head, zipUrl);
-            using var headResp = await _http.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (!headResp.IsSuccessStatusCode)
+            // Try fast delta app patch (~2 MB) first when local base runtime & 3D assets already match
+            string downloadUrl = fullZipUrl;
+            string packageLabel = "full";
+            long? contentLength = null;
+
+            string appManifestUrl = GitHubUpdateEvaluator.BuildDirectAssetDownloadUrl(repo, tagName!, "app-manifest.json");
+            string appZipUrl = GitHubUpdateEvaluator.BuildDirectAssetDownloadUrl(repo, tagName!, "LabGuard-App.zip");
+
+            bool selectedFastApp = false;
+            try
             {
-                _logger.LogInformation("Release {Tag} asset {Url} not ready yet (HTTP {Code}).", tagName, zipUrl, (int)headResp.StatusCode);
-                return false;
+                using var manifestCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                manifestCts.CancelAfter(TimeSpan.FromSeconds(15));
+                using var manifestResp = await _http.GetAsync(appManifestUrl, manifestCts.Token);
+                if (manifestResp.IsSuccessStatusCode)
+                {
+                    string manifestJson = await manifestResp.Content.ReadAsStringAsync(manifestCts.Token);
+                    if (GitHubUpdateEvaluator.CanUseFastAppUpdate(AppContext.BaseDirectory, manifestJson))
+                    {
+                        using var appHeadReq = new HttpRequestMessage(HttpMethod.Head, appZipUrl);
+                        using var appHeadResp = await _http.SendAsync(appHeadReq, HttpCompletionOption.ResponseHeadersRead, manifestCts.Token);
+                        if (appHeadResp.IsSuccessStatusCode)
+                        {
+                            downloadUrl = appZipUrl;
+                            packageLabel = "fast patch";
+                            contentLength = appHeadResp.Content.Headers.ContentLength;
+                            selectedFastApp = true;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _logger.LogDebug(ex, "Fast app-manifest check skipped, falling back to full release zip.");
             }
 
-            SetState(tagName!, "downloading", $"Mandatory update {tagName} available. Downloading...", null);
+            if (!selectedFastApp)
+            {
+                // Confirm full release ZIP finished uploading before locking the PC into update mode
+                using var headReq = new HttpRequestMessage(HttpMethod.Head, fullZipUrl);
+                using var headResp = await _http.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (!headResp.IsSuccessStatusCode)
+                {
+                    _logger.LogInformation("Release {Tag} asset {Url} not ready yet (HTTP {Code}).", tagName, fullZipUrl, (int)headResp.StatusCode);
+                    return false;
+                }
+                contentLength = headResp.Content.Headers.ContentLength;
+            }
+
+            string sizeHint = contentLength.HasValue ? $" ({contentLength.Value / 1048576.0:F1} MB)" : "";
+            SetState(tagName!, "downloading", $"Mandatory update {tagName} ({packageLabel}{sizeHint}) downloading...", null);
             if (onUpdateStarting is not null)
             {
                 await onUpdateStarting();
             }
 
-            string dataRoot = RuntimePathResolver.ResolveDataDirectory(
-                AppContext.BaseDirectory,
-                @"C:\ProgramData\LabGuard");
-            string baseWorkDir = Path.Combine(dataRoot, "updates");
             Directory.CreateDirectory(baseWorkDir);
-
-            string zipPath = Path.Combine(baseWorkDir, "LabGuard-PC.zip");
-            string stagingDir = Path.Combine(baseWorkDir, "staging");
+            string zipPath = Path.Combine(baseWorkDir, selectedFastApp ? "LabGuard-App.zip" : "LabGuard-PC.zip");
             if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true);
             Directory.CreateDirectory(stagingDir);
 
-            byte[] zipBytes = await _http.GetByteArrayAsync(zipUrl, ct);
-            await File.WriteAllBytesAsync(zipPath, zipBytes, ct);
+            await DownloadFileStreamingAsync(downloadUrl, zipPath, tagName!, packageLabel, contentLength, ct);
 
             ZipFile.ExtractToDirectory(zipPath, stagingDir, overwriteFiles: true);
+            try { File.Delete(zipPath); } catch { }
+
+            // Mark staged update ready BEFORE stopping LabGuard processes so reboots mid-apply resume cleanly
+            await File.WriteAllTextAsync(resumeFlagPath, tagName!, ct);
 
             SetState(tagName!, "installing", $"Installing LabGuard {tagName} and restarting...", null);
-            LaunchDetachedInstaller(stagingDir, AppContext.BaseDirectory.TrimEnd('\\'), baseWorkDir);
+            LaunchDetachedInstaller(stagingDir, AppContext.BaseDirectory.TrimEnd('\\'), baseWorkDir, resumeFlagPath);
 
             lock (_lock) { _installerLaunched = true; }
             return true;
@@ -193,11 +268,51 @@ public sealed class GitHubAutoUpdater
         }
     }
 
-    private static void LaunchDetachedInstaller(string stagingDir, string installDir, string workDir)
+    private async Task DownloadFileStreamingAsync(
+        string url,
+        string destPath,
+        string tagName,
+        string packageLabel,
+        long? expectedTotalBytes,
+        CancellationToken ct)
+    {
+        using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        resp.EnsureSuccessStatusCode();
+
+        long? totalBytes = resp.Content.Headers.ContentLength ?? expectedTotalBytes;
+        await using var src = await resp.Content.ReadAsStreamAsync(ct);
+        await using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+
+        byte[] buffer = new byte[81920];
+        long downloaded = 0;
+        int lastPct = -1;
+        int read;
+        while ((read = await src.ReadAsync(buffer, ct)) > 0)
+        {
+            await dst.WriteAsync(buffer.AsMemory(0, read), ct);
+            downloaded += read;
+
+            if (totalBytes.HasValue && totalBytes.Value > 0)
+            {
+                int pct = (int)(downloaded * 100L / totalBytes.Value);
+                if (pct >= lastPct + 10 || pct == 100)
+                {
+                    lastPct = pct;
+                    SetState(
+                        tagName,
+                        "downloading",
+                        $"Downloading {packageLabel} {tagName}: {pct}% ({downloaded / 1048576.0:F1}/{totalBytes.Value / 1048576.0:F1} MB)...",
+                        null);
+                }
+            }
+        }
+    }
+
+    private static void LaunchDetachedInstaller(string stagingDir, string installDir, string workDir, string resumeFlagPath)
     {
         string scriptPath = Path.Combine(workDir, "apply-update.ps1");
         string lockMarkerPath = Path.Combine(Path.GetTempPath(), LabGuardConstants.UpdateLockFileName);
-        string script = GitHubUpdateEvaluator.BuildUpdateRunnerScript(stagingDir, installDir, lockMarkerPath);
+        string script = GitHubUpdateEvaluator.BuildUpdateRunnerScript(stagingDir, installDir, lockMarkerPath, resumeFlagPath);
         File.WriteAllText(scriptPath, script);
 
         Process.Start(new ProcessStartInfo

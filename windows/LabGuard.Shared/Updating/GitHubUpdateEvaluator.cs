@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace LabGuard.Shared.Updating;
@@ -83,14 +84,84 @@ public static class GitHubUpdateEvaluator
         return $"https://github.com/{cleanRepo}/releases/download/{cleanTag}/{cleanAsset}";
     }
 
-    public static string BuildUpdateRunnerScript(string stagingDir, string installDir, string lockMarkerPath)
+    public static bool CanUseFastAppUpdate(string installDir, string? manifestJson)
     {
+        if (string.IsNullOrWhiteSpace(installDir) || string.IsNullOrWhiteSpace(manifestJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(manifestJson);
+            if (!doc.RootElement.TryGetProperty("base_files", out var baseFiles) ||
+                baseFiles.ValueKind != JsonValueKind.Array ||
+                baseFiles.GetArrayLength() == 0)
+            {
+                return false;
+            }
+
+            string normalizedRoot = Path.GetFullPath(installDir);
+            if (!normalizedRoot.EndsWith(Path.DirectorySeparatorChar))
+            {
+                normalizedRoot += Path.DirectorySeparatorChar;
+            }
+
+            foreach (var entry in baseFiles.EnumerateArray())
+            {
+                string? relPath = entry.TryGetProperty("path", out var pEl) ? pEl.GetString() : null;
+                string? expectedHash = entry.TryGetProperty("sha256", out var hEl) ? hEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(relPath) || string.IsNullOrWhiteSpace(expectedHash))
+                {
+                    return false;
+                }
+
+                string cleanRel = relPath.Trim().Replace('/', Path.DirectorySeparatorChar);
+                if (Path.IsPathRooted(cleanRel) || cleanRel.Contains("..", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                string fullPath = Path.GetFullPath(Path.Combine(normalizedRoot, cleanRel));
+                if (!fullPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase) ||
+                    !File.Exists(fullPath))
+                {
+                    return false;
+                }
+
+                using var fs = File.OpenRead(fullPath);
+                byte[] hashBytes = SHA256.HashData(fs);
+                string actualHash = Convert.ToHexString(hashBytes);
+                if (!string.Equals(actualHash, expectedHash.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static string BuildUpdateRunnerScript(
+        string stagingDir,
+        string installDir,
+        string lockMarkerPath,
+        string? resumeFlagPath = null)
+    {
+        string resumeFlagLine = string.IsNullOrWhiteSpace(resumeFlagPath) ? "" : resumeFlagPath;
         return $$"""
             $ErrorActionPreference = "Continue"
             $lockFile = "{{lockMarkerPath}}"
+            $resumeFlag = "{{resumeFlagLine}}"
+            $stagingDir = "{{stagingDir}}"
+            $installDir = "{{installDir}}"
             Set-Content -Path $lockFile -Value ([DateTimeOffset]::UtcNow.ToString("O")) -Force
 
-            # Show a fullscreen black shield so students cannot access the desktop while Kiosk restarts
+            # Show a fullscreen dark shield so students cannot access the desktop while Kiosk restarts
             $shieldForm = $null
             try {
               Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
@@ -113,42 +184,91 @@ public static class GitHubUpdateEvaluator
             } catch { }
 
             try {
-              Start-Sleep -Seconds 2
               $svc = Get-Service -Name "LabGuardService" -ErrorAction SilentlyContinue
               if ($svc) { sc.exe stop LabGuardService | Out-Null }
               Stop-Process -Name "LabGuard.Kiosk","LabGuard.Service" -Force -ErrorAction SilentlyContinue
-              Start-Sleep -Seconds 2
 
-              for ($attempt = 1; $attempt -le 5; $attempt++) {
-                try {
-                  Copy-Item -Path "{{stagingDir}}\*" -Destination "{{installDir}}" -Recurse -Force -ErrorAction Stop
-                  break
-                } catch {
-                  if ($attempt -lt 5) { Start-Sleep -Seconds 1 }
+              # Poll actively for process exit (~0.2s) instead of long hardcoded sleeps
+              for ($w = 0; $w -lt 25; $w++) {
+                $alive = Get-Process -Name "LabGuard.Kiosk","LabGuard.Service" -ErrorAction SilentlyContinue
+                if (-not $alive) { break }
+                if ($w -eq 5 -or $w -eq 12) {
+                  Stop-Process -Name "LabGuard.Kiosk","LabGuard.Service" -Force -ErrorAction SilentlyContinue
+                }
+                Start-Sleep -Milliseconds 150
+              }
+
+              # Differential + atomic (.upd.tmp -> Move) copy so only changed files are replaced
+              $sha = [System.Security.Cryptography.SHA256]::Create()
+              $resolvedStageRoot = (Resolve-Path $stagingDir).Path.TrimEnd('\')
+              $stagedFiles = Get-ChildItem -Path $resolvedStageRoot -Recurse -File
+              $stagePrefixLen = $resolvedStageRoot.Length + 1
+              foreach ($src in $stagedFiles) {
+                $rel = $src.FullName.Substring($stagePrefixLen)
+                $dest = Join-Path $installDir $rel
+                $destParent = Split-Path -Parent $dest
+                if (-not (Test-Path $destParent)) {
+                  New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+                }
+
+                $needsCopy = $true
+                if (Test-Path $dest) {
+                  $destItem = Get-Item $dest
+                  if ($destItem.Length -eq $src.Length) {
+                    $s1 = [System.IO.File]::OpenRead($src.FullName)
+                    $s2 = [System.IO.File]::OpenRead($dest)
+                    try {
+                      $h1 = [System.BitConverter]::ToString($sha.ComputeHash($s1))
+                      $h2 = [System.BitConverter]::ToString($sha.ComputeHash($s2))
+                      if ($h1 -eq $h2) { $needsCopy = $false }
+                    } finally {
+                      $s1.Dispose()
+                      $s2.Dispose()
+                    }
+                  }
+                }
+
+                if (-not $needsCopy) { continue }
+
+                $tmpDest = "$dest.upd.tmp"
+                for ($attempt = 1; $attempt -le 5; $attempt++) {
+                  try {
+                    [System.IO.File]::Copy($src.FullName, $tmpDest, $true)
+                    Move-Item -LiteralPath $tmpDest -Destination $dest -Force -ErrorAction Stop
+                    break
+                  } catch {
+                    Remove-Item -Path $tmpDest -Force -ErrorAction SilentlyContinue
+                    if ($attempt -lt 5) { Start-Sleep -Milliseconds 300 }
+                  }
                 }
               }
+              $sha.Dispose()
 
               if ($svc) {
                 sc.exe start LabGuardService | Out-Null
               } else {
-                Start-Process -FilePath "{{installDir}}\LabGuard.Service.exe" -WorkingDirectory "{{installDir}}" -WindowStyle Hidden
-                Start-Sleep -Seconds 2
-                $kioskExe = "{{installDir}}\LabGuard.Kiosk.exe"
+                Start-Process -FilePath "$installDir\LabGuard.Service.exe" -WorkingDirectory $installDir -WindowStyle Hidden
+                $kioskExe = "$installDir\LabGuard.Kiosk.exe"
                 if (Test-Path $kioskExe) {
-                  Start-Process -FilePath $kioskExe -WorkingDirectory "{{installDir}}"
+                  Start-Process -FilePath $kioskExe -WorkingDirectory $installDir
                 }
               }
 
               # Keep the shield up until LabGuard.Kiosk finishes rendering its login window
-              for ($i = 0; $i < 20; $i++) {
+              for ($i = 0; $i -lt 40; $i++) {
                 [System.Windows.Forms.Application]::DoEvents()
                 $k = Get-Process -Name "LabGuard.Kiosk" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
                 if ($k) {
-                  Start-Sleep -Milliseconds 700
+                  Start-Sleep -Milliseconds 350
                   break
                 }
-                Start-Sleep -Milliseconds 500
+                Start-Sleep -Milliseconds 200
               }
+
+              if ($resumeFlag -and (Test-Path $resumeFlag)) {
+                Remove-Item -Path $resumeFlag -Force -ErrorAction SilentlyContinue
+              }
+              Remove-Item -Path $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
             } finally {
               Remove-Item -Path $lockFile -Force -ErrorAction SilentlyContinue
               if ($shieldForm) {
