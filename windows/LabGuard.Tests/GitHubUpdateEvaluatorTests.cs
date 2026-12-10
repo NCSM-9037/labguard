@@ -47,4 +47,18 @@ public class GitHubUpdateEvaluatorTests
             "https://github.com/NCSM-9037/labguard/releases/download/v1.0.3/LabGuard-PC.zip",
             downloadUrl);
     }
+
+    [Fact]
+    public void UpdateRunnerScriptCoversDesktopWithShieldAndHidesServiceWindow()
+    {
+        string script = GitHubUpdateEvaluator.BuildUpdateRunnerScript(
+            @"C:\Temp\staging",
+            @"C:\Users\Student\AppData\Local\LabGuard",
+            @"C:\Temp\labguard_update.lock");
+
+        Assert.Contains("WindowStyle Hidden", script);
+        Assert.DoesNotContain("WindowStyle Minimized", script);
+        Assert.Contains("$shieldForm", script);
+        Assert.Contains("MainWindowHandle -ne 0", script);
+    }
 }

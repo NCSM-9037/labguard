@@ -1,11 +1,14 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net.NetworkInformation;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Input;
 using LabGuard.Kiosk.Services;
+using LabGuard.Shared;
 using LabGuard.Shared.Models;
 using LabGuard.Shared.Security;
 using Microsoft.Web.WebView2.Core;
@@ -24,6 +27,8 @@ public partial class MainWindow : Window
     private System.Windows.Threading.DispatcherTimer? _scheduleWatchTimer;
     private HashSet<string> _knownRemovableDrives = [];
     private bool _enforceKioskLock;
+    private bool _configSynced;
+    private DateTimeOffset _lastServiceRestartAttempt = DateTimeOffset.MinValue;
     private int _idleLogoutMinutes = 15;
     private bool _allowClose;
     private bool _isLoggingOut;
@@ -62,10 +67,31 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
+        // Immediately enforce fallback lock from config.json so slow Service startup cannot expose desktop
+        _enforceKioskLock = RuntimePathResolver.ResolveEnforceKioskLockFallback(
+            AppContext.BaseDirectory,
+            LabGuardConstants.ProgramDataConfigPath);
+        ApplyWindowLockMode(_enforceKioskLock);
+
+        NetworkChange.NetworkAvailabilityChanged += SystemNetwork_AvailabilityChanged;
         await LoadRuntimeConfigAsync();
         await InitializeWebViewAsync();
         SetupTrayIcon();
         StartScheduleWatch();
+    }
+
+    private void SystemNetwork_AvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        if (!e.IsAvailable) return;
+
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (string.IsNullOrEmpty(_activeSessionId) && KioskWebView.CoreWebView2 is not null)
+            {
+                KioskWebView.CoreWebView2.PostWebMessageAsJson(
+                    JsonSerializer.Serialize(new { type = "network_online" }));
+            }
+        });
     }
 
     private async Task LoadRuntimeConfigAsync()
@@ -73,6 +99,7 @@ public partial class MainWindow : Window
         var resp = await _pipe.SendAsync(new PipeRequest { Action = "get_config" });
         if (resp.Success && resp.Data is not null)
         {
+            _configSynced = true;
             if (resp.Data.Value.TryGetProperty("enforce_kiosk_lock", out var enforceProp))
             {
                 _enforceKioskLock = enforceProp.GetBoolean();
@@ -81,9 +108,8 @@ public partial class MainWindow : Window
             {
                 _idleLogoutMinutes = idleProp.GetInt32();
             }
+            ApplyWindowLockMode(_enforceKioskLock);
         }
-
-        ApplyWindowLockMode(_enforceKioskLock);
     }
 
     private void ApplyWindowLockMode(bool enforce)
@@ -469,7 +495,18 @@ public partial class MainWindow : Window
 
         try
         {
+            if (!_configSynced)
+            {
+                await LoadRuntimeConfigAsync();
+            }
+
             var resp = await _pipe.SendAsync(new PipeRequest { Action = "get_session_state" });
+            if (!resp.Success && resp.ErrorCode == "SERVICE_UNAVAILABLE")
+            {
+                EnsureServiceRunningIfNotUpdating();
+                return;
+            }
+
             if (resp.Success && resp.Data is not null)
             {
                 if (!hasSession)
@@ -651,8 +688,46 @@ public partial class MainWindow : Window
         }
     }
 
+    private void EnsureServiceRunningIfNotUpdating()
+    {
+        if (!_enforceKioskLock || _allowClose) return;
+        if ((DateTimeOffset.UtcNow - _lastServiceRestartAttempt).TotalSeconds < 6) return;
+
+        string lockMarkerPath = Path.Combine(Path.GetTempPath(), LabGuardConstants.UpdateLockFileName);
+        if (File.Exists(lockMarkerPath))
+        {
+            var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(lockMarkerPath);
+            if (age.TotalSeconds < 60)
+            {
+                return;
+            }
+        }
+
+        if (Process.GetProcessesByName("LabGuard.Service").Length > 0) return;
+
+        string svcExe = Path.Combine(AppContext.BaseDirectory, "LabGuard.Service.exe");
+        if (!File.Exists(svcExe)) return;
+
+        _lastServiceRestartAttempt = DateTimeOffset.UtcNow;
+        try
+        {
+            Process.Start(new ProcessStartInfo(svcExe)
+            {
+                WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            });
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Could not restart LabGuard.Service: {ex.Message}");
+        }
+    }
+
     public void DisposeTray()
     {
+        NetworkChange.NetworkAvailabilityChanged -= SystemNetwork_AvailabilityChanged;
         Microsoft.Win32.SystemEvents.SessionEnding -= SystemEvents_SessionEnding;
         StopScreenStream();
         _scheduleWatchTimer?.Stop();

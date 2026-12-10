@@ -58,4 +58,31 @@ public sealed class RuntimePathResolverTests
         Assert.False(RuntimePathResolver.ShouldForceLogoutFromSessionState(null, "sess-123"));
         Assert.True(RuntimePathResolver.ShouldForceLogoutFromSessionState("sess-123", "sess-123"));
     }
+
+    [Fact]
+    public void EnforcesFallbackKioskLockFromProductionConfigWhenServiceIsColdStarting()
+    {
+        string baseDir = @"C:\Users\Student\AppData\Local\LabGuard";
+        string programDataCfg = @"C:\ProgramData\LabGuard\config.json";
+        string localCfg = Path.Combine(baseDir, "config.json");
+
+        Assert.True(RuntimePathResolver.ResolveEnforceKioskLockFallback(
+            baseDir,
+            programDataCfg,
+            fileExists: p => p == localCfg,
+            readAllText: _ => """{"EnforceKioskLock": true}"""));
+
+        Assert.False(RuntimePathResolver.ResolveEnforceKioskLockFallback(
+            baseDir,
+            programDataCfg,
+            fileExists: p => p == localCfg,
+            readAllText: _ => """{"EnforceKioskLock": false}"""));
+
+        // Corrupt/unreadable production config.json still defaults to locked for safety
+        Assert.True(RuntimePathResolver.ResolveEnforceKioskLockFallback(
+            baseDir,
+            programDataCfg,
+            fileExists: p => p == localCfg,
+            readAllText: _ => "{not-json"));
+    }
 }

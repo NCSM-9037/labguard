@@ -7,6 +7,8 @@ const state = {
   selectedBatch: null,
   selectedStudent: null,
   pendingRequests: new Map(),
+  bootstrapTimer: null,
+  bootstrapLoading: false,
 };
 
 const els = {
@@ -78,10 +80,22 @@ window.chrome?.webview?.addEventListener('message', (event) => {
     loadBootstrap();
     return;
   }
+  if (msg?.type === 'network_online') {
+    if (!activeScheduleLock && !activeUpdateLock && (state.batches.length === 0 || !els.viewLoading.classList.contains('hidden'))) {
+      loadBootstrap();
+    }
+    return;
+  }
   const resolver = state.pendingRequests.get(msg?.requestId);
   if (resolver) {
     state.pendingRequests.delete(msg.requestId);
     resolver(msg);
+  }
+});
+
+window.addEventListener('online', () => {
+  if (!activeScheduleLock && !activeUpdateLock && (state.batches.length === 0 || !els.viewLoading.classList.contains('hidden'))) {
+    loadBootstrap();
   }
 });
 
@@ -228,25 +242,36 @@ function selectStudent(student) {
 }
 
 async function loadBootstrap() {
+  if (state.bootstrapLoading) return;
+  if (state.bootstrapTimer) {
+    clearTimeout(state.bootstrapTimer);
+    state.bootstrapTimer = null;
+  }
+
+  state.bootstrapLoading = true;
   showView('loading');
   els.loadingText.textContent = 'Connecting to lab server...';
   els.retryBtn.classList.add('hidden');
 
-  const resp = await sendToHost('bootstrap');
-  if (!resp.success || !resp.data) {
-    els.connDot.className = 'status-dot offline';
-    els.loadingText.textContent = resp.error || 'Waiting for server connection...';
-    els.retryBtn.classList.remove('hidden');
-    setTimeout(loadBootstrap, 5000);
-    return;
-  }
+  try {
+    const resp = await sendToHost('bootstrap');
+    if (!resp.success || !resp.data) {
+      els.connDot.className = 'status-dot offline';
+      els.loadingText.textContent = resp.error || 'Waiting for server connection...';
+      els.retryBtn.classList.remove('hidden');
+      state.bootstrapTimer = setTimeout(loadBootstrap, 4000);
+      return;
+    }
 
-  els.connDot.className = 'status-dot online';
-  els.pcLabel.textContent = resp.data.computer?.pc_name ?? 'LAB-PC';
-  state.batches = resp.data.batches ?? [];
-  resetToBatches();
-  renderBatches();
-  syncScheduleLockState();
+    els.connDot.className = 'status-dot online';
+    els.pcLabel.textContent = resp.data.computer?.pc_name ?? 'LAB-PC';
+    state.batches = resp.data.batches ?? [];
+    resetToBatches();
+    renderBatches();
+    syncScheduleLockState();
+  } finally {
+    state.bootstrapLoading = false;
+  }
 }
 
 let activeScheduleLock = null;

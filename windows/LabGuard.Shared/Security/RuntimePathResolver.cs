@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace LabGuard.Shared.Security;
 
 /// <summary>
@@ -67,5 +69,42 @@ public static class RuntimePathResolver
         }
 
         return string.Equals(requestedSessionId, serverForceLogoutSessionId, StringComparison.Ordinal);
+    }
+
+    public static bool ResolveEnforceKioskLockFallback(
+        string appBaseDir,
+        string programDataConfigPath,
+        Func<string, bool>? fileExists = null,
+        Func<string, string>? readAllText = null)
+    {
+        fileExists ??= File.Exists;
+        readAllText ??= File.ReadAllText;
+
+        string? cfgPath = ResolveConfigPath(appBaseDir, programDataConfigPath, fileExists);
+        if (string.IsNullOrEmpty(cfgPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            string json = readAllText(cfgPath);
+            using var doc = JsonDocument.Parse(json);
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, "EnforceKioskLock", StringComparison.OrdinalIgnoreCase) &&
+                    (prop.Value.ValueKind == JsonValueKind.True || prop.Value.ValueKind == JsonValueKind.False))
+                {
+                    return prop.Value.GetBoolean();
+                }
+            }
+        }
+        catch
+        {
+            // Keep locked if config.json exists in production directory
+            return !cfgPath.EndsWith("config.dev.json", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return !cfgPath.EndsWith("config.dev.json", StringComparison.OrdinalIgnoreCase);
     }
 }

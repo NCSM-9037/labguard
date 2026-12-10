@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using LabGuard.Shared;
 using LabGuard.Shared.Models;
+using LabGuard.Shared.Security;
 using LabGuard.Shared.Updating;
 
 namespace LabGuard.Service.Services;
@@ -60,7 +61,9 @@ public sealed class GitHubAutoUpdater
 
     public bool IsEnabled => !string.IsNullOrWhiteSpace(_config.GitHubRepo);
 
-    public async Task<bool> CheckAndApplyUpdateAsync(CancellationToken ct)
+    public async Task<bool> CheckAndApplyUpdateAsync(
+        CancellationToken ct,
+        Func<Task>? onUpdateStarting = null)
     {
         if (!IsEnabled) return false;
         lock (_lock)
@@ -94,10 +97,15 @@ public sealed class GitHubAutoUpdater
             }
 
             SetState(tagName!, "downloading", $"Mandatory update {tagName} available. Downloading...", null);
+            if (onUpdateStarting is not null)
+            {
+                await onUpdateStarting();
+            }
 
-            string baseWorkDir = Directory.Exists(@"C:\ProgramData\LabGuard")
-                ? @"C:\ProgramData\LabGuard\updates"
-                : Path.Combine(Path.GetTempPath(), "LabGuardUpdate");
+            string dataRoot = RuntimePathResolver.ResolveDataDirectory(
+                AppContext.BaseDirectory,
+                @"C:\ProgramData\LabGuard");
+            string baseWorkDir = Path.Combine(dataRoot, "updates");
             Directory.CreateDirectory(baseWorkDir);
 
             string zipPath = Path.Combine(baseWorkDir, "LabGuard-PC.zip");
@@ -188,24 +196,8 @@ public sealed class GitHubAutoUpdater
     private static void LaunchDetachedInstaller(string stagingDir, string installDir, string workDir)
     {
         string scriptPath = Path.Combine(workDir, "apply-update.ps1");
-        string script = $$"""
-            Start-Sleep -Seconds 2
-            $svc = Get-Service -Name "LabGuardService" -ErrorAction SilentlyContinue
-            if ($svc) { sc.exe stop LabGuardService | Out-Null }
-            Stop-Process -Name "LabGuard.Kiosk","LabGuard.Service" -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
-            Copy-Item -Path "{{stagingDir}}\*" -Destination "{{installDir}}" -Recurse -Force
-            if ($svc) {
-              sc.exe start LabGuardService | Out-Null
-            } else {
-              Start-Process -FilePath "{{installDir}}\LabGuard.Service.exe" -WorkingDirectory "{{installDir}}" -WindowStyle Minimized
-              Start-Sleep -Seconds 2
-              $kioskExe = "{{installDir}}\LabGuard.Kiosk.exe"
-              if (Test-Path $kioskExe) {
-                Start-Process -FilePath $kioskExe -WorkingDirectory "{{installDir}}"
-              }
-            }
-            """;
+        string lockMarkerPath = Path.Combine(Path.GetTempPath(), LabGuardConstants.UpdateLockFileName);
+        string script = GitHubUpdateEvaluator.BuildUpdateRunnerScript(stagingDir, installDir, lockMarkerPath);
         File.WriteAllText(scriptPath, script);
 
         Process.Start(new ProcessStartInfo

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Net.NetworkInformation;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -21,6 +22,7 @@ public sealed class PipeServerWorker : BackgroundService
     private readonly OfflineTelemetryQueue _offlineQueue;
     private readonly GitHubAutoUpdater _updater;
     private readonly object _sessionLock = new();
+    private readonly SemaphoreSlim _heartbeatWakeSignal = new(0, 1);
     private string? _activeSessionId;
     private string? _serverForceLogoutSessionId;
     private string _appliedBlocklistHash = string.Empty;
@@ -63,6 +65,7 @@ public sealed class PipeServerWorker : BackgroundService
 
         LoadCachedSchedulesOnStartup();
         await RecoverUnclosedLocalSessionAsync(stoppingToken);
+        NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
 
         Task pipeLoop = RunPipeLoopAsync(stoppingToken);
         Task heartbeatLoop = RunHeartbeatLoopAsync(stoppingToken);
@@ -513,7 +516,22 @@ public sealed class PipeServerWorker : BackgroundService
                 hasScreenWatch = !string.IsNullOrEmpty(_activeScreenWatchId);
             }
             int delaySec = hasScreenWatch ? 3 : hasSession ? 5 : 10;
-            await Task.Delay(TimeSpan.FromSeconds(delaySec), ct);
+            try
+            {
+                await _heartbeatWakeSignal.WaitAsync(TimeSpan.FromSeconds(delaySec), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+    }
+
+    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        if (e.IsAvailable)
+        {
+            try { _heartbeatWakeSignal.Release(); } catch (SemaphoreFullException) { }
         }
     }
 
@@ -601,26 +619,13 @@ public sealed class PipeServerWorker : BackgroundService
 
         while (!ct.IsCancellationRequested)
         {
-            bool updateRequired = await _updater.CheckAndApplyUpdateAsync(ct);
+            bool updateRequired = await _updater.CheckAndApplyUpdateAsync(ct, async () =>
+            {
+                await ForceLogoutActiveSessionForUpdateAsync(ct);
+            });
             if (updateRequired)
             {
-                string? sidToLogout = null;
-                lock (_sessionLock)
-                {
-                    if (!string.IsNullOrEmpty(_activeSessionId))
-                    {
-                        sidToLogout = _activeSessionId;
-                        _serverForceLogoutSessionId = sidToLogout;
-                        _activeSessionId = null;
-                        _forceLogoutReason = "shutdown";
-                    }
-                }
-                if (!string.IsNullOrEmpty(sidToLogout))
-                {
-                    ClearAllTemporaryPermissions();
-                    await _api.LogoutAsync(sidToLogout, "shutdown", ct);
-                    _offlineQueue.ClearActiveSession();
-                }
+                await ForceLogoutActiveSessionForUpdateAsync(ct);
                 await Task.Delay(TimeSpan.FromSeconds(20), ct);
             }
             else
@@ -628,6 +633,31 @@ public sealed class PipeServerWorker : BackgroundService
                 int mins = Math.Max(1, _config.UpdateCheckIntervalMinutes);
                 await Task.Delay(TimeSpan.FromMinutes(mins), ct);
             }
+        }
+    }
+
+    private async Task ForceLogoutActiveSessionForUpdateAsync(CancellationToken ct)
+    {
+        string? sidToLogout = null;
+        lock (_sessionLock)
+        {
+            if (!string.IsNullOrEmpty(_activeSessionId))
+            {
+                sidToLogout = _activeSessionId;
+                _serverForceLogoutSessionId = sidToLogout;
+                _activeSessionId = null;
+                _forceLogoutReason = "shutdown";
+            }
+        }
+        if (!string.IsNullOrEmpty(sidToLogout))
+        {
+            ClearAllTemporaryPermissions();
+            var res = await _api.LogoutAsync(sidToLogout, "shutdown", ct);
+            if (!res.Success && res.ErrorCode == "OFFLINE")
+            {
+                _offlineQueue.EnqueueLogout(sidToLogout, "shutdown");
+            }
+            _offlineQueue.ClearActiveSession();
         }
     }
 
@@ -905,6 +935,7 @@ public sealed class PipeServerWorker : BackgroundService
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
+        NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
         ClearAllTemporaryPermissions();
         string? sid;
         lock (_sessionLock) { sid = _activeSessionId; }

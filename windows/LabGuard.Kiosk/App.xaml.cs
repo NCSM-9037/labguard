@@ -10,6 +10,11 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        DispatcherUnhandledException += (_, args) =>
+        {
+            args.Handled = true;
+        };
+
         _singleInstanceMutex = new Mutex(true, @"Local\LabGuardKioskSingleInstance", out bool createdNew);
         if (!createdNew)
         {
