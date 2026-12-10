@@ -3,8 +3,11 @@ import { z } from 'zod';
 import {
   ADMIN_COOKIE_NAME,
   signAdminToken,
-  verifyAdminPassword,
 } from '@/lib/adminAuth';
+import {
+  SupabaseAdminPasswordRepository,
+  verifyEffectiveAdminPassword,
+} from '@/lib/adminPasswordService';
 
 const loginSchema = z.object({
   password: z.string().min(1, 'Admin password is required.'),
@@ -13,7 +16,8 @@ const loginSchema = z.object({
 export async function POST(request: Request) {
   try {
     const body = loginSchema.parse(await request.json());
-    if (!verifyAdminPassword(body.password)) {
+    const repo = new SupabaseAdminPasswordRepository();
+    if (!(await verifyEffectiveAdminPassword(repo, body.password))) {
       return NextResponse.json(
         { error: 'Invalid administrator password.', code: 'INVALID_CREDENTIALS' },
         { status: 401 }

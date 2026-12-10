@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   GlobeLock,
   History,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -74,6 +75,13 @@ export function AdminShell({
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [muted, setMuted] = useState(() => dollAudio.isMuted());
+  const [showPwModal, setShowPwModal] = useState(false);
+  const [currPw, setCurrPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confPw, setConfPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMsg, setPwMsg] = useState<string | null>(null);
+  const [pwErr, setPwErr] = useState<string | null>(null);
 
   const toggleSound = () => {
     dollAudio.unlock();
@@ -85,6 +93,46 @@ export function AdminShell({
   const handleLogout = async () => {
     await fetch('/api/admin/auth/logout', { method: 'POST' });
     router.push('/login');
+  };
+
+  const openPwModal = () => {
+    setCurrPw('');
+    setNewPw('');
+    setConfPw('');
+    setPwMsg(null);
+    setPwErr(null);
+    setShowPwModal(true);
+  };
+
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwMsg(null);
+    setPwErr(null);
+    setPwBusy(true);
+    try {
+      const res = await fetch('/api/admin/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          current_password: currPw,
+          new_password: newPw,
+          confirm_password: confPw,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPwErr(data.error ?? 'Failed to update password');
+      } else {
+        setPwMsg('Admin password updated successfully.');
+        setCurrPw('');
+        setNewPw('');
+        setConfPw('');
+      }
+    } catch {
+      setPwErr('Network error while updating password');
+    } finally {
+      setPwBusy(false);
+    }
   };
 
   const renderNav = () => (
@@ -354,6 +402,23 @@ export function AdminShell({
               )}
             </Link>
 
+            <button
+              type="button"
+              onClick={openPwModal}
+              className="neo-btn"
+              style={{
+                background: '#FFFFFF',
+                padding: 0,
+                width: 38,
+                height: 38,
+                justifyContent: 'center',
+              }}
+              aria-label="Change Admin Password"
+              title="Change Admin Password"
+            >
+              <KeyRound size={16} />
+            </button>
+
             <div
               className="neo-box-sm"
               style={{
@@ -408,6 +473,178 @@ export function AdminShell({
           {children}
         </main>
       </div>
+
+      {showPwModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="change-pw-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 60,
+            background: 'rgba(17, 17, 17, 0.55)',
+            display: 'grid',
+            placeItems: 'center',
+            padding: 16,
+          }}
+        >
+          <div
+            className="neo-card"
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              background: '#FFFFFF',
+              padding: 22,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                marginBottom: 14,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div
+                  className="neo-box-sm"
+                  style={{
+                    width: 34,
+                    height: 34,
+                    background: '#FACC15',
+                    display: 'grid',
+                    placeItems: 'center',
+                  }}
+                >
+                  <KeyRound size={16} />
+                </div>
+                <h2
+                  id="change-pw-title"
+                  style={{ fontSize: 15, fontWeight: 900, textTransform: 'uppercase' }}
+                >
+                  Change Admin Password
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPwModal(false)}
+                className="neo-btn"
+                style={{ width: 32, height: 32, padding: 0, justifyContent: 'center' }}
+                aria-label="Close modal"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handlePasswordChange}
+              style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+            >
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase' }}>
+                  Current Password
+                </span>
+                <input
+                  type="password"
+                  className="neo-input"
+                  value={currPw}
+                  onChange={(e) => setCurrPw(e.target.value)}
+                  required
+                  autoComplete="current-password"
+                />
+              </label>
+
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase' }}>
+                  New Password (min 6 chars)
+                </span>
+                <input
+                  type="password"
+                  className="neo-input"
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  minLength={6}
+                  required
+                  autoComplete="new-password"
+                />
+              </label>
+
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase' }}>
+                  Confirm New Password
+                </span>
+                <input
+                  type="password"
+                  className="neo-input"
+                  value={confPw}
+                  onChange={(e) => setConfPw(e.target.value)}
+                  minLength={6}
+                  required
+                  autoComplete="new-password"
+                />
+              </label>
+
+              {pwErr && (
+                <div
+                  className="neo-box-sm"
+                  style={{
+                    background: '#FEE2E2',
+                    color: '#991B1B',
+                    padding: '8px 10px',
+                    fontSize: 12,
+                    fontWeight: 800,
+                  }}
+                >
+                  {pwErr}
+                </div>
+              )}
+
+              {pwMsg && (
+                <div
+                  className="neo-box-sm"
+                  style={{
+                    background: '#DCFCE7',
+                    color: '#166534',
+                    padding: '8px 10px',
+                    fontSize: 12,
+                    fontWeight: 800,
+                  }}
+                >
+                  {pwMsg}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  gap: 10,
+                  marginTop: 4,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowPwModal(false)}
+                  className="neo-btn"
+                  style={{ background: '#FFFFFF', padding: '8px 14px', fontSize: 12 }}
+                >
+                  CANCEL
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwBusy}
+                  className="neo-btn"
+                  style={{ background: '#FACC15', padding: '8px 14px', fontSize: 12 }}
+                >
+                  {pwBusy ? 'SAVING...' : 'UPDATE PASSWORD'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
