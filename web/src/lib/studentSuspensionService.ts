@@ -1,5 +1,10 @@
 import { KioskServiceError } from './kioskService';
 import type { StudentRecord } from './kioskTypes';
+import {
+  MAX_STUDENT_PASSWORD_LENGTH,
+  MIN_STUDENT_PASSWORD_LENGTH,
+  hashStudentPassword,
+} from './security';
 import type {
   StudentRosterItem,
   StudentSuspensionRepository,
@@ -238,4 +243,36 @@ export async function resetStudentPassword(
   });
 
   return { student_id: studentId, password_reset: true };
+}
+
+export async function setStudentPassword(
+  repo: StudentSuspensionRepository,
+  studentId: string,
+  newPassword: string
+) {
+  if (newPassword.length < MIN_STUDENT_PASSWORD_LENGTH) {
+    throw new KioskServiceError(
+      400,
+      'PASSWORD_TOO_SHORT',
+      `Password must be at least ${MIN_STUDENT_PASSWORD_LENGTH} characters.`
+    );
+  }
+  if (newPassword.length > MAX_STUDENT_PASSWORD_LENGTH) {
+    throw new KioskServiceError(400, 'PASSWORD_TOO_LONG', 'Password is too long.');
+  }
+
+  const student = await repo.findStudentById(studentId);
+  if (!student) {
+    throw new KioskServiceError(404, 'STUDENT_NOT_FOUND', 'Student not found.');
+  }
+
+  const passwordHash = await hashStudentPassword(newPassword);
+  await repo.setPasswordHash(studentId, passwordHash);
+  await repo.writeAuditLog('admin', 'admin', 'student_password_changed', {
+    student_id: studentId,
+    full_name: student.full_name,
+    roll_no: student.roll_no,
+  });
+
+  return { student_id: studentId, has_password: true };
 }

@@ -131,17 +131,28 @@ export class SupabaseStudentRepository implements StudentSuspensionRepository {
     if (error) throw new Error(error.message);
   }
 
-  async resetPassword(studentId: string): Promise<void> {
+  private async updateStudentPasswordRow(
+    studentId: string,
+    passwordHash: string | null
+  ): Promise<void> {
     const { error } = await this.db
       .from('students')
       .update({
-        password_hash: null,
+        password_hash: passwordHash,
         failed_attempts: 0,
         locked_until: null,
       })
       .eq('id', studentId);
 
     if (error) throw new Error(error.message);
+  }
+
+  async resetPassword(studentId: string): Promise<void> {
+    await this.updateStudentPasswordRow(studentId, null);
+  }
+
+  async setPasswordHash(studentId: string, passwordHash: string): Promise<void> {
+    await this.updateStudentPasswordRow(studentId, passwordHash);
   }
 
   async closeActiveSessionsForStudent(studentId: string, nowIso: string): Promise<number> {

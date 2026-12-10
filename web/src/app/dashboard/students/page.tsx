@@ -45,6 +45,12 @@ export default function StudentsPage() {
   const [bulkPwValue, setBulkPwValue] = useState('');
   const [bulkPwOverwrite, setBulkPwOverwrite] = useState(false);
 
+  // Single student set/change password modal
+  const [pwModalStudent, setPwModalStudent] = useState<StudentRosterItem | null>(null);
+  const [studentPwValue, setStudentPwValue] = useState('');
+  const [studentPwConfirm, setStudentPwConfirm] = useState('');
+  const [studentPwError, setStudentPwError] = useState<string | null>(null);
+
   const [showAddStudentPanel, setShowAddStudentPanel] = useState(false);
   const [addBatchId, setAddBatchId] = useState('');
   const [addRollNo, setAddRollNo] = useState('');
@@ -414,6 +420,45 @@ export default function StudentsPage() {
         text: `Password cleared for ${student.full_name}. They can create a new password on next login.`,
       });
       await loadData();
+    }
+  };
+
+  const openStudentPwModal = (student: StudentRosterItem) => {
+    setPwModalStudent(student);
+    setStudentPwValue('');
+    setStudentPwConfirm('');
+    setStudentPwError(null);
+  };
+
+  const handleSaveStudentPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pwModalStudent) return;
+    if (studentPwValue !== studentPwConfirm) {
+      setStudentPwError('Passwords do not match.');
+      return;
+    }
+
+    setStudentPwError(null);
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/admin/students/${pwModalStudent.id}/set-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ new_password: studentPwValue }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStudentPwError(data.error ?? 'Failed to update student password.');
+        return;
+      }
+      setBanner({
+        type: 'ok',
+        text: `Password updated for ${pwModalStudent.full_name} (${pwModalStudent.roll_no}).`,
+      });
+      setPwModalStudent(null);
+      await loadData();
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -825,14 +870,25 @@ export default function StudentsPage() {
                     </button>
                   )}
 
+                  <button
+                    type="button"
+                    onClick={() => openStudentPwModal(s)}
+                    className="neo-btn"
+                    style={{ background: '#DDD6FE', padding: '7px 12px', fontSize: 11, fontWeight: 900, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  >
+                    <KeyRound size={14} />
+                    {s.has_password ? 'CHANGE PW' : 'SET PW'}
+                  </button>
+
                   {s.has_password && (
                     <button
                       type="button"
                       onClick={() => handleResetPassword(s)}
                       className="neo-btn"
                       style={{ background: '#FFFFFF', padding: '7px 12px', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                      title="Clear password so student sets a new one at next kiosk login"
                     >
-                      <KeyRound size={14} />
+                      <RotateCcw size={14} />
                       RESET PW
                     </button>
                   )}
@@ -1200,6 +1256,101 @@ export default function StudentsPage() {
                 style={{ background: '#FB7185', padding: '8px 16px', fontSize: 12, fontWeight: 900 }}
               >
                 {submitting ? 'SUSPENDING...' : 'CONFIRM SUSPEND'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Single Student Set/Change Password Modal */}
+      {pwModalStudent && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(17, 24, 39, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+            zIndex: 50,
+          }}
+        >
+          <form
+            onSubmit={handleSaveStudentPassword}
+            className="neo-box"
+            style={{ width: '100%', maxWidth: 440, padding: 22, background: '#FFFFFF' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+              <KeyRound size={20} />
+              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 900 }}>
+                {pwModalStudent.has_password ? 'CHANGE PASSWORD' : 'SET PASSWORD'}: {pwModalStudent.full_name.toUpperCase()}
+              </h3>
+            </div>
+            <p style={{ fontSize: 12.5, color: '#4B5563', marginBottom: 12 }}>
+              Set a lab kiosk login password directly for <strong>{pwModalStudent.full_name}</strong> ({pwModalStudent.roll_no}).
+            </p>
+            <div style={{ marginBottom: 12 }}>
+              <label className="font-mono-label" style={{ display: 'block', fontSize: 10, fontWeight: 800, marginBottom: 4 }}>
+                NEW PASSWORD (MIN 4 CHARS)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={4}
+                value={studentPwValue}
+                onChange={(e) => setStudentPwValue(e.target.value)}
+                placeholder="Enter new password"
+                className="neo-input"
+                style={{ width: '100%', padding: '8px 10px', fontSize: 13 }}
+              />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <label className="font-mono-label" style={{ display: 'block', fontSize: 10, fontWeight: 800, marginBottom: 4 }}>
+                CONFIRM PASSWORD
+              </label>
+              <input
+                type="password"
+                required
+                minLength={4}
+                value={studentPwConfirm}
+                onChange={(e) => setStudentPwConfirm(e.target.value)}
+                placeholder="Confirm new password"
+                className="neo-input"
+                style={{ width: '100%', padding: '8px 10px', fontSize: 13 }}
+              />
+            </div>
+            {studentPwError && (
+              <div
+                className="neo-box-sm"
+                style={{
+                  background: '#FEE2E2',
+                  color: '#991B1B',
+                  padding: '8px 10px',
+                  fontSize: 12,
+                  fontWeight: 800,
+                  marginBottom: 12,
+                }}
+              >
+                {studentPwError}
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button
+                type="button"
+                onClick={() => setPwModalStudent(null)}
+                className="neo-btn"
+                style={{ background: '#FFFFFF', padding: '8px 14px', fontSize: 12, fontWeight: 800 }}
+              >
+                CANCEL
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="neo-btn"
+                style={{ background: '#DDD6FE', padding: '8px 16px', fontSize: 12, fontWeight: 900 }}
+              >
+                {submitting ? 'SAVING...' : 'SAVE PASSWORD'}
               </button>
             </div>
           </form>

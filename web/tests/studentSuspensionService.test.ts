@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { verifyStudentPassword } from '../src/lib/security';
 import {
   assertStudentNotSuspended,
   getSuspensionStatus,
   listStudentRoster,
   resetStudentPassword,
+  setStudentPassword,
   suspendStudentAccount,
   unsuspendStudentAccount,
 } from '../src/lib/studentSuspensionService';
@@ -80,6 +82,12 @@ class FakeStudentRepo implements StudentSuspensionRepository {
     s.password_hash = null;
   }
 
+  async setPasswordHash(studentId: string, passwordHash: string) {
+    const s = this.students.find((x) => x.id === studentId);
+    if (!s) return;
+    s.password_hash = passwordHash;
+  }
+
   async closeActiveSessionsForStudent(studentId: string) {
     const before = this.activeSessions.length;
     this.activeSessions = this.activeSessions.filter((a) => a.student_id !== studentId);
@@ -145,5 +153,27 @@ describe('studentSuspensionService', () => {
 
     await resetStudentPassword(repo, 'stu-1');
     expect(repo.students[0].password_hash).toBeNull();
+  });
+
+  it('allows admin to directly set or change a student password with validation and audit log', async () => {
+    const repo = new FakeStudentRepo();
+
+    await expect(setStudentPassword(repo, 'stu-1', '123')).rejects.toMatchObject({
+      statusCode: 400,
+      code: 'PASSWORD_TOO_SHORT',
+    });
+
+    await expect(setStudentPassword(repo, 'missing-id', 'valid123')).rejects.toMatchObject({
+      statusCode: 404,
+      code: 'STUDENT_NOT_FOUND',
+    });
+
+    const res = await setStudentPassword(repo, 'stu-1', 'lab2027!');
+    expect(res).toEqual({ student_id: 'stu-1', has_password: true });
+    expect(repo.students[0].password_hash).toBeTruthy();
+    await expect(
+      verifyStudentPassword('lab2027!', repo.students[0].password_hash as string)
+    ).resolves.toBe(true);
+    expect(repo.audits.some((a) => a.action === 'student_password_changed')).toBe(true);
   });
 });

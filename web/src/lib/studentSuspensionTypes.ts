@@ -55,6 +55,7 @@ export interface StudentSuspensionRepository {
   }): Promise<void>;
   clearSuspension(studentId: string): Promise<void>;
   resetPassword(studentId: string): Promise<void>;
+  setPasswordHash(studentId: string, passwordHash: string): Promise<void>;
   closeActiveSessionsForStudent(studentId: string, nowIso: string): Promise<number>;
   writeAuditLog(
     actorType: 'admin' | 'student' | 'computer' | 'system',
