@@ -1,5 +1,6 @@
 import { getSupabaseAdmin } from './supabaseAdmin';
-import type { ComputerStatus, LogoutReason } from './kioskTypes';
+import { queryClosedSessionSuspensionInfo } from './supabaseKioskRepo';
+import type { ClosedSessionSuspensionInfo, ComputerStatus, LogoutReason } from './kioskTypes';
 import type {
   AppUsageEntry,
   MonitoringRepository,
@@ -253,6 +254,13 @@ export class SupabaseMonitoringRepository implements MonitoringRepository {
 
     if (error) throw new Error(error.message);
     return data ? { session_id: data.id as string, student_id: data.student_id as string } : null;
+  }
+
+  async findClosedSessionSuspensionInfo(
+    sessionId: string,
+    computerId: string
+  ): Promise<ClosedSessionSuspensionInfo | null> {
+    return queryClosedSessionSuspensionInfo(this.db, sessionId, computerId);
   }
 
   async markComputerStatusOfflineOrLocked(computerId: string, status: ComputerStatus) {

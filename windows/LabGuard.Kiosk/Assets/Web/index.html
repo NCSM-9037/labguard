@@ -112,6 +112,19 @@
           </div>
         </div>
 
+        <!-- Suspended Account View -->
+        <div id="view-suspended" class="view-section hidden">
+          <div class="suspended-box">
+            <div class="suspended-badge">ACCOUNT SUSPENDED</div>
+            <h2 id="suspended-student-name" class="suspended-student">Student Account</h2>
+            <p id="suspended-until-text" class="suspended-until">Until lifted by Lab Administrator</p>
+            <p id="suspended-reason-text" class="suspended-reason">Access restricted by Lab Administrator.</p>
+          </div>
+          <button id="suspended-back-btn" class="btn-secondary" type="button" style="width: 100%; margin-top: 8px;">
+            &larr; Select Another Student
+          </button>
+        </div>
+
         <!-- Step 1: Select Batch -->
         <div id="view-batches" class="view-section hidden">
           <div class="input-group">
@@ -194,7 +207,7 @@
     </main>
   </div>
 
-  <script type="module" src="./kiosk-ui.js?v=7"></script>
+  <script type="module" src="./kiosk-ui.js?v=8"></script>
   <script type="module" src="./streamer.js?v=1"></script>
 </body>
 </html>

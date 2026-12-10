@@ -30,6 +30,7 @@ public sealed class PipeServerWorker : BackgroundService
     private List<ScheduleRuleDto> _cachedSchedules = [];
     private ScheduleRuleDto? _activeScheduleLock;
     private string _forceLogoutReason = "forced";
+    private string? _forcedSuspensionJson;
     private string? _activeScreenWatchId;
     private string? _activeScreenWatchStatus;
     private Dictionary<string, DateTimeOffset> _activeGrants = new(StringComparer.OrdinalIgnoreCase);
@@ -255,12 +256,7 @@ public sealed class PipeServerWorker : BackgroundService
                     res.Data.Value.TryGetProperty("force_logout", out var fl) &&
                     fl.GetBoolean())
                 {
-                    lock (_sessionLock)
-                    {
-                        _serverForceLogoutSessionId = req.SessionId ?? _activeSessionId;
-                        _activeSessionId = null;
-                        _forceLogoutReason = "forced";
-                    }
+                    RecordRemoteForceLogout(req.SessionId ?? _activeSessionId, res.Data.Value);
                     ClearAllTemporaryPermissions();
                 }
                 return res;
@@ -272,6 +268,7 @@ public sealed class PipeServerWorker : BackgroundService
                 string? serverForceSid;
                 ScheduleRuleDto? activeLock;
                 string logoutReason;
+                string? forcedSuspensionJson;
                 string? watchId;
                 string? watchStatus;
                 lock (_sessionLock)
@@ -280,6 +277,7 @@ public sealed class PipeServerWorker : BackgroundService
                     serverForceSid = _serverForceLogoutSessionId;
                     activeLock = _activeScheduleLock;
                     logoutReason = _forceLogoutReason;
+                    forcedSuspensionJson = _forcedSuspensionJson;
                     watchId = _activeScreenWatchId;
                     watchStatus = _activeScreenWatchStatus;
                 }
@@ -292,16 +290,19 @@ public sealed class PipeServerWorker : BackgroundService
                     if (verify.Success && verify.Data is not null)
                     {
                         bool remoteForced = verify.Data.Value.TryGetProperty("force_logout", out var vfl) && vfl.GetBoolean();
-                        lock (_sessionLock)
+                        if (remoteForced)
                         {
-                            if (remoteForced)
+                            RecordRemoteForceLogout(req.SessionId, verify.Data.Value);
+                            lock (_sessionLock)
                             {
-                                _serverForceLogoutSessionId = req.SessionId;
-                                serverForceSid = req.SessionId;
-                                _forceLogoutReason = "forced";
-                                logoutReason = "forced";
+                                serverForceSid = _serverForceLogoutSessionId;
+                                logoutReason = _forceLogoutReason;
+                                forcedSuspensionJson = _forcedSuspensionJson;
                             }
-                            else
+                        }
+                        else
+                        {
+                            lock (_sessionLock)
                             {
                                 _activeSessionId = req.SessionId;
                                 sid = req.SessionId;
@@ -315,12 +316,20 @@ public sealed class PipeServerWorker : BackgroundService
                     req.SessionId,
                     serverForceSid);
 
+                JsonElement? forcedSuspension = null;
+                if (!string.IsNullOrEmpty(forcedSuspensionJson))
+                {
+                    try { forcedSuspension = JsonSerializer.Deserialize<JsonElement>(forcedSuspensionJson); }
+                    catch { /* ignore malformed cached suspension json */ }
+                }
+
                 var activeUpdate = _updater.GetCurrentUpdate();
                 var doc = JsonSerializer.SerializeToElement(new
                 {
                     active_session_id = sid,
                     force_logout = confirmedForceLogout,
                     force_logout_reason = logoutReason,
+                    forced_suspension = forcedSuspension,
                     active_schedule_lock = activeLock is null
                         ? null
                         : new
@@ -417,11 +426,33 @@ public sealed class PipeServerWorker : BackgroundService
                 _activeSessionId = sid;
                 _serverForceLogoutSessionId = null;
                 _forceLogoutReason = "forced";
+                _forcedSuspensionJson = null;
             }
             if (!string.IsNullOrEmpty(sid))
             {
                 _offlineQueue.SetActiveSession(sid);
             }
+        }
+    }
+
+    private void RecordRemoteForceLogout(string? sessionId, JsonElement data)
+    {
+        string reason = data.TryGetProperty("logout_reason", out var lr) &&
+                        !string.IsNullOrWhiteSpace(lr.GetString())
+            ? lr.GetString()!
+            : "forced";
+
+        string? suspJson = data.TryGetProperty("suspension", out var suspEl) &&
+                           suspEl.ValueKind == JsonValueKind.Object
+            ? suspEl.GetRawText()
+            : null;
+
+        lock (_sessionLock)
+        {
+            _serverForceLogoutSessionId = sessionId ?? _activeSessionId;
+            _activeSessionId = null;
+            _forceLogoutReason = reason;
+            _forcedSuspensionJson = suspJson;
         }
     }
 
@@ -451,12 +482,7 @@ public sealed class PipeServerWorker : BackgroundService
                 {
                     if (res.Data.Value.TryGetProperty("force_logout", out var fl) && fl.GetBoolean())
                     {
-                        lock (_sessionLock)
-                        {
-                            _serverForceLogoutSessionId = sid;
-                            _activeSessionId = null;
-                            _forceLogoutReason = "forced";
-                        }
+                        RecordRemoteForceLogout(sid, res.Data.Value);
                         ClearAllTemporaryPermissions();
                     }
                     else if (res.Data.Value.TryGetProperty("active_permissions", out var permsEl))

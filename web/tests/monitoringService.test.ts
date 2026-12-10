@@ -147,6 +147,21 @@ class InMemoryMonitoringRepo implements MonitoringRepository {
     }
   }
 
+  async findClosedSessionSuspensionInfo(sessionId: string, computerId: string) {
+    const s = this.sessions.find((item) => item.id === sessionId && item.computer_id === computerId);
+    if (!s || s.logout_reason !== 'suspended') return null;
+    return {
+      logout_reason: 'suspended' as const,
+      suspension: {
+        student_name: s.student_name,
+        roll_no: s.roll_no,
+        is_suspended_indefinitely: true,
+        suspended_until: null,
+        suspension_reason: 'Misuse during lab session',
+      },
+    };
+  }
+
   async writeAuditLog() {}
 }
 
@@ -258,5 +273,42 @@ describe('Feature 4: Live Computer Monitoring', () => {
       t0
     );
     expect(res.force_logout).toBe(true);
+  });
+
+  it('includes suspension details on telemetry when an active session was closed due to live suspension', async () => {
+    const repo = new InMemoryMonitoringRepo();
+    const t0 = new Date('2026-12-08T10:00:00Z');
+    repo.sessions.push({
+      id: 'sess-susp',
+      student_id: 'stu-9',
+      computer_id: 'pc-3',
+      student_name: 'Ameen',
+      roll_no: '9',
+      batch_name: 'B19',
+      login_time: t0.toISOString(),
+      status: 'closed',
+      logout_reason: 'suspended',
+    });
+
+    const res = await recordSessionTelemetry(
+      repo,
+      'pc-3',
+      {
+        session_id: 'sess-susp',
+        active_app: 'Chrome',
+        active_window_title: null,
+        active_domain: null,
+        running_apps: [],
+        app_deltas: [],
+        website_deltas: [],
+        last_activity_at: t0.toISOString(),
+      },
+      t0
+    );
+
+    expect(res.force_logout).toBe(true);
+    expect(res.logout_reason).toBe('suspended');
+    expect(res.suspension?.student_name).toBe('Ameen');
+    expect(res.suspension?.suspension_reason).toBe('Misuse during lab session');
   });
 });

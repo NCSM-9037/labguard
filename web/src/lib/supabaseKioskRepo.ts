@@ -1,6 +1,7 @@
 import { getSupabaseAdmin } from './supabaseAdmin';
 import type {
   BatchRecord,
+  ClosedSessionSuspensionInfo,
   ComputerRecord,
   ComputerStatus,
   KioskRepository,
@@ -8,6 +9,49 @@ import type {
   SessionRecord,
   StudentRecord,
 } from './kioskTypes';
+
+export async function queryClosedSessionSuspensionInfo(
+  db: ReturnType<typeof getSupabaseAdmin>,
+  sessionId: string,
+  computerId: string
+): Promise<ClosedSessionSuspensionInfo | null> {
+  const { data, error } = await db
+    .from('sessions')
+    .select(
+      'logout_reason, students(full_name, roll_no, is_suspended_indefinitely, suspended_until, suspension_reason)'
+    )
+    .eq('id', sessionId)
+    .eq('computer_id', computerId)
+    .maybeSingle();
+
+  if (error || !data) return null;
+
+  const reason = (data.logout_reason as LogoutReason | null) ?? null;
+  if (reason !== 'suspended') {
+    return { logout_reason: reason, suspension: null };
+  }
+
+  const stu = data.students as {
+    full_name?: string;
+    roll_no?: string;
+    is_suspended_indefinitely?: boolean;
+    suspended_until?: string | null;
+    suspension_reason?: string | null;
+  } | null;
+
+  return {
+    logout_reason: 'suspended',
+    suspension: stu
+      ? {
+          student_name: stu.full_name ?? 'Student',
+          roll_no: stu.roll_no ?? '-',
+          is_suspended_indefinitely: Boolean(stu.is_suspended_indefinitely),
+          suspended_until: stu.suspended_until ?? null,
+          suspension_reason: stu.suspension_reason ?? null,
+        }
+      : null,
+  };
+}
 
 export class SupabaseKioskRepository implements KioskRepository {
   private get db() {
@@ -216,6 +260,13 @@ export class SupabaseKioskRepository implements KioskRepository {
 
     if (error) throw new Error(error.message);
     return data as SessionRecord | null;
+  }
+
+  async findClosedSessionSuspensionInfo(
+    sessionId: string,
+    computerId: string
+  ): Promise<ClosedSessionSuspensionInfo | null> {
+    return queryClosedSessionSuspensionInfo(this.db, sessionId, computerId);
   }
 
   async writeAuditLog(

@@ -2,10 +2,26 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/GLTFLoader.js';
 
 const RUNNING_MODEL_URL = 'https://assets.local/Running.glb';
+const START_WALKING_URL = 'https://assets.local/Start%20Walking.glb';
+const PUSHING_MODEL_URL = 'https://assets.local/Pushing.glb';
+const PUSH_LAST_URL = 'https://assets.local/Pushing%20last%20moment.glb';
+const WAVING_MODEL_URL = 'https://assets.local/Waving.glb';
+const HEAD_SHAKE_URL = 'https://assets.local/Annoyed%20Head%20Shake.glb';
 const SITTING_MODEL_URL = 'https://assets.local/Sitting.glb';
 const IDLE_MODEL_URL = 'https://assets.local/Breathing%20Idle.glb';
 const DANCE_MODEL_URL = 'https://assets.local/Dance.glb';
+const SAD_IDLE_URL = 'https://assets.local/Sad%20Idle.glb';
+const YAWN_URL = 'https://assets.local/Yawn.glb';
+const SLEEP_IDLE_URL = 'https://assets.local/Sleeping%20Idle.glb';
 const TEXTURE_URL = 'https://assets.local/Texture.png';
+
+const GUARD_MODEL_URL = 'https://assets.local/Guard.glb';
+const GUARD_TEXTURE_URL = 'https://assets.local/Guard_Texture.png';
+const GUARD_WALK_URL = 'https://assets.local/Start%20Walking%20Guard.glb';
+const PULL_START_URL = 'https://assets.local/Pull%20Heavy%20Object%20Start.glb';
+const PULL_LOOP_URL = 'https://assets.local/Pull%20Heavy%20Object.glb';
+const PULL_STOP_URL = 'https://assets.local/Pull%20Heavy%20Object%20Stop.glb';
+const POINTING_URL = 'https://assets.local/Pointing.glb';
 
 export class KioskCharacterController {
   constructor(canvas, cardEl, fallbackEl) {
@@ -23,15 +39,26 @@ export class KioskCharacterController {
     this.actions = {};
     this.activeAction = null;
 
-    this.state = 'running'; // 'running' | 'jumping_to_box' | 'sitting' | 'hopping_down' | 'leaning' | 'dancing'
+    this.guardRoot = null;
+    this.guardMixer = null;
+    this.guardActions = {};
+    this.activeGuardAction = null;
+    this.guardX = 0;
+
+    // 'intro_walk' | 'pushing_card' | 'push_last' | 'waving' | 'leaning' | 'head_shake' | 'celebrating'
+    // | 'guard_enter' | 'guard_pull_start' | 'guard_pull_loop' | 'guard_pull_stop' | 'guard_point' | 'guard_hold'
+    // | 'sched_wave' | 'sched_yawn' | 'sched_hop_to_sleep' | 'sched_sleep'
+    this.state = 'intro_walk';
+    this.pendingMode = null;
     this.stateTimer = 0;
     this.nextActionAt = 6.5;
     this.actionCycleIndex = 0;
     this.leanSide = -1; // -1 = left edge of card, +1 = right edge of card
     this.leanBlend = 0;
     this.dancePhase = 0;
-    this.runX = -3.0;
+    this.runX = -3.8;
     this.runDir = 1;
+    this.cardOffsetPx = 0;
     this.coveringEyes = false;
     this.coverWeight = 0;
     this.jumpProgress = 0;
@@ -52,9 +79,150 @@ export class KioskCharacterController {
 
   setCoveringEyes(active) {
     this.coveringEyes = Boolean(active);
-    if (this.coveringEyes && this.state === 'running') {
-      this.startJumpToBox();
+    if (this.coveringEyes && (this.state === 'intro_walk' || this.state === 'pushing_card' || this.state === 'push_last' || this.state === 'waving' || this.state === 'head_shake')) {
+      this.setCardOffsetPx(0);
+      this.startLeaningOnCard();
     }
+  }
+
+  setCardOffsetPx(px) {
+    this.cardOffsetPx = px;
+    if (this.cardEl) {
+      this.cardEl.style.transform = Math.abs(px) < 0.5 ? '' : `translateX(${px.toFixed(1)}px)`;
+    }
+  }
+
+  resetIntro() {
+    this.pendingMode = null;
+    this.coveringEyes = false;
+    this.coverWeight = 0;
+    this.leanBlend = 0;
+    this.cardEl?.classList.remove('shake', 'success-glow');
+    if (this.guardRoot) {
+      this.guardRoot.visible = false;
+    }
+    if (!this.modelRoot) {
+      this.setCardOffsetPx(0);
+      return;
+    }
+    this.startCardPushIntro();
+  }
+
+  startCardPushIntro() {
+    if (!this.modelRoot) return;
+    if (this.guardRoot) {
+      this.guardRoot.visible = false;
+    }
+    const startOffset = -Math.max(420, window.innerWidth * 0.72);
+    this.setCardOffsetPx(startOffset);
+    this.state = 'intro_walk';
+    this.stateTimer = 0;
+    this.setLayerAboveCard(true);
+    const meadowY = this.getMeadowWorldY();
+    this.runX = -this.getHalfWidthWorld() - 0.8;
+    this.runDir = 1;
+    this.modelRoot.position.set(this.runX, meadowY, 0.25);
+    this.modelRoot.rotation.y = Math.PI * 0.48;
+    this.fadeToAction(this.actions.startWalking ? 'startWalking' : 'idle', 0.25);
+  }
+
+  playSuspended() {
+    this.coveringEyes = false;
+    this.coverWeight = 0;
+    this.leanBlend = 0;
+    this.cardEl?.classList.remove('shake', 'success-glow');
+    if (!this.modelRoot) {
+      this.pendingMode = 'suspended';
+      this.setCardOffsetPx(0);
+      return;
+    }
+    this.pendingMode = null;
+    this.setLayerAboveCard(true);
+    const meadowY = this.getMeadowWorldY();
+
+    if (!this.guardRoot) {
+      this.setCardOffsetPx(0);
+      this.state = 'guard_hold';
+      this.stateTimer = 0;
+      const target = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.set(target.x, meadowY, 0.25);
+      this.modelRoot.rotation.y = 0.22;
+      this.fadeToAction(this.actions.sadIdle ? 'sadIdle' : 'headShake', 0.22);
+      return;
+    }
+
+    this.setCardOffsetPx(-90);
+    const leftPos = this.getCardLeanWorldPos(-1);
+    this.modelRoot.position.set(leftPos.x, meadowY, 0.25);
+    this.modelRoot.rotation.y = 0.28;
+    this.fadeToAction(this.actions.sadIdle ? 'sadIdle' : 'idle', 0.22);
+
+    this.guardRoot.visible = true;
+    this.guardX = this.getHalfWidthWorld() + 0.9;
+    this.guardRoot.position.set(this.guardX, meadowY, 0.28);
+    this.guardRoot.rotation.y = -Math.PI * 0.48;
+    this.fadeGuardToAction(this.guardActions.walk ? 'walk' : 'pointing', 0.2);
+
+    this.state = 'guard_enter';
+    this.stateTimer = 0;
+  }
+
+  dismissGuardAndReturnToLogin() {
+    this.pendingMode = null;
+    if (this.guardRoot) {
+      this.guardRoot.visible = false;
+    }
+    this.resetIntro();
+  }
+
+  playScheduleLock() {
+    this.coveringEyes = false;
+    this.coverWeight = 0;
+    this.leanBlend = 0;
+    this.cardEl?.classList.remove('shake', 'success-glow');
+    if (!this.modelRoot) {
+      this.pendingMode = 'schedule';
+      this.setCardOffsetPx(0);
+      return;
+    }
+    this.pendingMode = null;
+    if (this.guardRoot) {
+      this.guardRoot.visible = false;
+    }
+    this.setCardOffsetPx(0);
+    this.setLayerAboveCard(true);
+    this.state = 'sched_wave';
+    this.stateTimer = 0;
+    this.fadeToAction(this.actions.waving ? 'waving' : 'idle', 0.25);
+  }
+
+  playWrongPassword() {
+    if (this.cardEl) {
+      this.cardEl.classList.remove('shake');
+      void this.cardEl.offsetWidth;
+      this.cardEl.classList.add('shake');
+    }
+    if (!this.modelRoot || this.state === 'celebrating') return;
+    this.coveringEyes = false;
+    this.state = 'head_shake';
+    this.stateTimer = 0;
+    this.setCardOffsetPx(0);
+    this.setLayerAboveCard(true);
+    this.fadeToAction(this.actions.headShake ? 'headShake' : 'idle', 0.18);
+  }
+
+  playLoginSuccess() {
+    this.coveringEyes = false;
+    this.coverWeight = 0;
+    this.cardEl?.classList.remove('shake');
+    this.cardEl?.classList.add('success-glow');
+    if (!this.modelRoot) return;
+    this.state = 'celebrating';
+    this.stateTimer = 0;
+    this.dancePhase = 0;
+    this.setCardOffsetPx(0);
+    this.setLayerAboveCard(true);
+    this.fadeToAction(this.actions.dancing ? 'dancing' : 'waving', 0.2);
   }
 
   start() {
@@ -70,6 +238,7 @@ export class KioskCharacterController {
   }
 
   activateFallback() {
+    this.setCardOffsetPx(0);
     this.canvas.classList.add('hidden');
     this.fallbackEl?.classList.remove('hidden');
   }
@@ -107,13 +276,13 @@ export class KioskCharacterController {
     this.scene.add(fill);
   }
 
-  loadTextureAsync() {
+  loadTextureAsync(url = TEXTURE_URL, flipY = false) {
     return new Promise((resolve) => {
       const texLoader = new THREE.TextureLoader();
       texLoader.load(
-        TEXTURE_URL,
+        url,
         (tex) => {
-          tex.flipY = false;
+          tex.flipY = flipY;
           tex.colorSpace = THREE.SRGBColorSpace;
           tex.anisotropy = 4;
           resolve(tex);
@@ -151,14 +320,86 @@ export class KioskCharacterController {
     return cloned;
   }
 
+  adaptClipForUprightRig(clip) {
+    if (!clip) return null;
+    const cloned = clip.clone();
+    const qArmPos = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(1, 0, 0),
+      Math.PI / 2
+    );
+    const v = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+
+    for (const track of cloned.tracks) {
+      if (!track.name.toLowerCase().includes('hips')) continue;
+
+      if (track.name.endsWith('.position')) {
+        const vals = track.values;
+        for (let i = 0; i < vals.length; i += 3) {
+          v.set(vals[i], vals[i + 1], vals[i + 2]).applyQuaternion(qArmPos);
+          vals[i] = 0;
+          vals[i + 1] = v.y;
+          vals[i + 2] = 0;
+        }
+      } else if (track.name.endsWith('.quaternion')) {
+        const vals = track.values;
+        for (let i = 0; i < vals.length; i += 4) {
+          q.set(vals[i], vals[i + 1], vals[i + 2], vals[i + 3]);
+          q.premultiply(qArmPos);
+          vals[i] = q.x;
+          vals[i + 1] = q.y;
+          vals[i + 2] = q.z;
+          vals[i + 3] = q.w;
+        }
+      }
+    }
+    return cloned;
+  }
+
   async loadCharacterAndAnimations() {
     try {
-      const [tex, runGltf, sitGltf, idleGltf, danceGltf] = await Promise.all([
-        this.loadTextureAsync(),
+      const [
+        tex,
+        runGltf,
+        startWalkGltf,
+        pushGltf,
+        pushLastGltf,
+        waveGltf,
+        shakeGltf,
+        sitGltf,
+        idleGltf,
+        danceGltf,
+        sadIdleGltf,
+        yawnGltf,
+        sleepGltf,
+        guardTex,
+        guardGltf,
+        guardWalkGltf,
+        pullStartGltf,
+        pullLoopGltf,
+        pullStopGltf,
+        pointingGltf,
+      ] = await Promise.all([
+        this.loadTextureAsync(TEXTURE_URL, false),
         this.loadGltfAsync(RUNNING_MODEL_URL),
+        this.loadGltfAsync(START_WALKING_URL).catch(() => null),
+        this.loadGltfAsync(PUSHING_MODEL_URL).catch(() => null),
+        this.loadGltfAsync(PUSH_LAST_URL).catch(() => null),
+        this.loadGltfAsync(WAVING_MODEL_URL).catch(() => null),
+        this.loadGltfAsync(HEAD_SHAKE_URL).catch(() => null),
         this.loadGltfAsync(SITTING_MODEL_URL).catch(() => null),
         this.loadGltfAsync(IDLE_MODEL_URL).catch(() => null),
         this.loadGltfAsync(DANCE_MODEL_URL).catch(() => null),
+        this.loadGltfAsync(SAD_IDLE_URL).catch(() => null),
+        this.loadGltfAsync(YAWN_URL).catch(() => null),
+        this.loadGltfAsync(SLEEP_IDLE_URL).catch(() => null),
+        this.loadTextureAsync(GUARD_TEXTURE_URL, true),
+        this.loadGltfAsync(GUARD_MODEL_URL).catch(() => null),
+        this.loadGltfAsync(GUARD_WALK_URL).catch(() => null),
+        this.loadGltfAsync(PULL_START_URL).catch(() => null),
+        this.loadGltfAsync(PULL_LOOP_URL).catch(() => null),
+        this.loadGltfAsync(PULL_STOP_URL).catch(() => null),
+        this.loadGltfAsync(POINTING_URL).catch(() => null),
       ]);
 
       const root = new THREE.Group();
@@ -206,6 +447,33 @@ export class KioskCharacterController {
         this.actions.running.setEffectiveTimeScale(0.95);
       }
 
+      const startWalkClip = this.stripRootMotion(startWalkGltf?.animations?.[0]);
+      if (startWalkClip) {
+        this.actions.startWalking = this.mixer.clipAction(startWalkClip);
+      }
+
+      const pushClip = this.stripRootMotion(pushGltf?.animations?.[0]);
+      if (pushClip) {
+        this.actions.pushing = this.mixer.clipAction(pushClip);
+      }
+
+      const pushLastClip = this.stripRootMotion(pushLastGltf?.animations?.[0]);
+      if (pushLastClip) {
+        this.actions.pushLast = this.mixer.clipAction(pushLastClip);
+        this.actions.pushLast.setLoop(THREE.LoopOnce, 1);
+        this.actions.pushLast.clampWhenFinished = true;
+      }
+
+      const waveClip = this.stripRootMotion(waveGltf?.animations?.[0]);
+      if (waveClip) {
+        this.actions.waving = this.mixer.clipAction(waveClip);
+      }
+
+      const shakeClip = this.stripRootMotion(shakeGltf?.animations?.[0]);
+      if (shakeClip) {
+        this.actions.headShake = this.mixer.clipAction(shakeClip);
+      }
+
       const sitRaw = this.stripRootMotion(sitGltf?.animations?.[0]);
       if (sitRaw) {
         // Trim to the seated portion (frames 84..130 at 30fps) so he stays seated cleanly
@@ -224,17 +492,112 @@ export class KioskCharacterController {
         this.actions.dancing = this.mixer.clipAction(danceClip);
       }
 
-      if (this.actions.running) {
-        this.activeAction = this.actions.running;
-        this.activeAction.play();
+      const sadIdleClip = this.stripRootMotion(sadIdleGltf?.animations?.[0]);
+      if (sadIdleClip) {
+        this.actions.sadIdle = this.mixer.clipAction(sadIdleClip);
       }
 
-      const meadowY = this.getMeadowWorldY();
-      this.modelRoot.position.set(this.runX, meadowY, 0);
+      const yawnClip = this.stripRootMotion(yawnGltf?.animations?.[0]);
+      if (yawnClip) {
+        this.actions.yawn = this.mixer.clipAction(yawnClip);
+      }
+
+      const sleepClip = this.stripRootMotion(sleepGltf?.animations?.[0]);
+      if (sleepClip) {
+        this.actions.sleep = this.mixer.clipAction(sleepClip);
+      }
+
+      if (guardGltf) {
+        try {
+          const gRoot = new THREE.Group();
+          const gMesh = guardGltf.scene;
+          const gBox = new THREE.Box3().setFromObject(gMesh);
+          const gSize = new THREE.Vector3();
+          gBox.getSize(gSize);
+          const gScale = 1.72 / (gSize.y || 1);
+          gMesh.scale.setScalar(gScale);
+
+          gBox.setFromObject(gMesh);
+          const gCenter = new THREE.Vector3();
+          gBox.getCenter(gCenter);
+          gMesh.position.set(-gCenter.x, 0, -gCenter.z);
+
+          gMesh.traverse((obj) => {
+            if (obj.isMesh && guardTex) {
+              const matName = (obj.material?.name || obj.name || '').toLowerCase();
+              const isHair = matName.includes('hair') || matName.includes('eyelash');
+              obj.material = new THREE.MeshStandardMaterial({
+                map: guardTex,
+                roughness: 0.72,
+                metalness: 0.02,
+                side: THREE.DoubleSide,
+                ...(isHair ? { alphaTest: 0.35, transparent: true } : {}),
+              });
+            }
+          });
+
+          gRoot.add(gMesh);
+          gRoot.visible = false;
+          this.scene.add(gRoot);
+          this.guardRoot = gRoot;
+          this.guardMixer = new THREE.AnimationMixer(gMesh);
+
+          const gWalkClip = this.adaptClipForUprightRig(guardWalkGltf?.animations?.[0]);
+          if (gWalkClip) {
+            this.guardActions.walk = this.guardMixer.clipAction(gWalkClip);
+          }
+
+          const gPullStartClip = this.adaptClipForUprightRig(pullStartGltf?.animations?.[0]);
+          if (gPullStartClip) {
+            this.guardActions.pullStart = this.guardMixer.clipAction(gPullStartClip);
+            this.guardActions.pullStart.setLoop(THREE.LoopOnce, 1);
+            this.guardActions.pullStart.clampWhenFinished = true;
+          }
+
+          const gPullLoopClip = this.adaptClipForUprightRig(pullLoopGltf?.animations?.[0]);
+          if (gPullLoopClip) {
+            this.guardActions.pullLoop = this.guardMixer.clipAction(gPullLoopClip);
+          }
+
+          const gPullStopClip = this.adaptClipForUprightRig(pullStopGltf?.animations?.[0]);
+          if (gPullStopClip) {
+            this.guardActions.pullStop = this.guardMixer.clipAction(gPullStopClip);
+            this.guardActions.pullStop.setLoop(THREE.LoopOnce, 1);
+            this.guardActions.pullStop.clampWhenFinished = true;
+          }
+
+          const gPointClip = this.adaptClipForUprightRig(pointingGltf?.animations?.[0]);
+          if (gPointClip) {
+            this.guardActions.pointing = this.guardMixer.clipAction(gPointClip);
+          }
+        } catch (guardErr) {
+          console.warn('Guard model setup failed cleanly:', guardErr);
+          this.guardRoot = null;
+          this.guardMixer = null;
+        }
+      }
+
+      if (this.pendingMode === 'suspended') {
+        this.playSuspended();
+      } else if (this.pendingMode === 'schedule') {
+        this.playScheduleLock();
+      } else {
+        this.startCardPushIntro();
+      }
     } catch (err) {
       console.error('Failed to load character GLB:', err);
       this.activateFallback();
     }
+  }
+
+  fadeGuardToAction(name, duration = 0.22) {
+    const next = this.guardActions[name];
+    if (!next || next === this.activeGuardAction) return;
+    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+    if (this.activeGuardAction) {
+      this.activeGuardAction.crossFadeTo(next, duration, true);
+    }
+    this.activeGuardAction = next;
   }
 
   fadeToAction(name, duration = 0.25) {
@@ -294,41 +657,12 @@ export class KioskCharacterController {
   }
 
   startLeaningOnCard() {
-    if (!this.modelRoot || this.coveringEyes) return;
-    this.leanSide = this.runX <= 0 ? -1 : 1;
+    if (!this.modelRoot) return;
+    this.leanSide = -1;
     this.state = 'leaning';
     this.stateTimer = 0;
     this.setLayerAboveCard(true);
     this.fadeToAction('idle', 0.3);
-  }
-
-  startDancing() {
-    if (!this.modelRoot || this.coveringEyes) return;
-    this.state = 'dancing';
-    this.stateTimer = 0;
-    this.dancePhase = 0;
-    this.setLayerAboveCard(true);
-    this.fadeToAction(this.actions.dancing ? 'dancing' : 'idle', 0.25);
-  }
-
-  startJumpToBox() {
-    if (!this.modelRoot || this.state === 'jumping_to_box' || this.state === 'sitting') return;
-    this.state = 'jumping_to_box';
-    this.jumpProgress = 0;
-    this.jumpStartPos.copy(this.modelRoot.position);
-    this.jumpEndPos.set(0, this.getCardSitRootY(), 0.25);
-    this.setLayerAboveCard(true);
-    this.fadeToAction('sitting', 0.35);
-  }
-
-  startHopDown() {
-    if (!this.modelRoot || this.coveringEyes) return;
-    this.state = 'hopping_down';
-    this.jumpProgress = 0;
-    this.jumpStartPos.copy(this.modelRoot.position);
-    this.runDir = Math.random() < 0.5 ? 1 : -1;
-    this.jumpEndPos.set(this.runDir * 1.4, this.getMeadowWorldY(), 0);
-    this.fadeToAction('running', 0.25);
   }
 
   setLayerAboveCard(above) {
@@ -375,6 +709,9 @@ export class KioskCharacterController {
     if (this.mixer) {
       this.mixer.update(dt);
     }
+    if (this.guardMixer) {
+      this.guardMixer.update(dt);
+    }
 
     if (this.modelRoot) {
       this.updateBehavior(dt);
@@ -394,130 +731,267 @@ export class KioskCharacterController {
     );
 
     const meadowY = this.getMeadowWorldY();
-    const maxEdge = Math.min(4.4, this.getHalfWidthWorld() - 0.8);
 
-    if (this.state === 'running') {
-      this.runX += this.runDir * dt * 2.35;
+    if (this.state === 'intro_walk') {
+      const rect = this.cardEl.getBoundingClientRect();
+      const targetX = this.screenXToWorldX(rect.left - 18);
+      this.runX += dt * 1.15;
+      this.modelRoot.position.set(Math.min(this.runX, targetX), meadowY, 0.25);
+      this.modelRoot.rotation.y = Math.PI * 0.48;
+      if (this.actions.startWalking) this.actions.startWalking.setEffectiveTimeScale(0.75);
 
-      if (this.runX > maxEdge) {
-        this.runX = maxEdge;
-        this.runDir = -1;
-      } else if (this.runX < -maxEdge) {
-        this.runX = -maxEdge;
-        this.runDir = 1;
+      if (this.runX >= targetX - 0.05 || this.stateTimer >= 2.2) {
+        this.state = 'pushing_card';
+        this.stateTimer = 0;
+        this.fadeToAction(this.actions.pushing ? 'pushing' : 'idle', 0.25);
+        if (this.actions.pushing) this.actions.pushing.setEffectiveTimeScale(0.58);
       }
+    } else if (this.state === 'pushing_card') {
+      const dur = 8.0;
+      const startOff = -Math.max(420, window.innerWidth * 0.72);
+      const endOff = -48;
+      const t = Math.min(this.stateTimer / dur, 1);
+      const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      this.setCardOffsetPx(startOff + (endOff - startOff) * eased);
 
-      this.modelRoot.position.set(this.runX, meadowY, 0);
+      const rect = this.cardEl.getBoundingClientRect();
+      this.runX = this.screenXToWorldX(rect.left - 22);
+      this.modelRoot.position.set(this.runX, meadowY, 0.25);
+      this.modelRoot.rotation.y = Math.PI * 0.48;
 
-      const targetYaw = this.runDir > 0 ? Math.PI * 0.48 : -Math.PI * 0.48;
+      if (t >= 1) {
+        this.state = 'push_last';
+        this.stateTimer = 0;
+        this.fadeToAction(this.actions.pushLast ? 'pushLast' : 'idle', 0.25);
+        if (this.actions.pushLast) this.actions.pushLast.setEffectiveTimeScale(0.65);
+      }
+    } else if (this.state === 'push_last') {
+      const dur = 2.6;
+      const t = Math.min(this.stateTimer / dur, 1);
+      // Smooth final push with gentle spring overshoot (+8px) settling to 0px
+      const spring = t < 0.65
+        ? -48 * (1 - t / 0.65) + 8 * Math.pow(t / 0.65, 2)
+        : 8 * (1 - (t - 0.65) / 0.35);
+      this.setCardOffsetPx(spring);
+
+      const rect = this.cardEl.getBoundingClientRect();
+      this.runX = this.screenXToWorldX(rect.left - 22);
+      this.modelRoot.position.set(this.runX, meadowY, 0.25);
       this.modelRoot.rotation.y = THREE.MathUtils.lerp(
         this.modelRoot.rotation.y,
-        targetYaw,
-        1 - Math.exp(-10 * dt)
+        t > 0.7 ? 0.15 : Math.PI * 0.48,
+        1 - Math.exp(-5 * dt)
       );
 
-      if (this.stateTimer >= this.nextActionAt) {
-        const nextKind = this.actionCycleIndex % 3;
-        this.actionCycleIndex++;
-        if (nextKind === 0 && Math.abs(this.runX) < 2.4) {
-          this.startJumpToBox();
-        } else if (nextKind === 1) {
-          this.startLeaningOnCard();
-        } else {
-          this.startDancing();
-        }
+      if (t >= 1) {
+        this.setCardOffsetPx(0);
+        this.state = 'waving';
+        this.stateTimer = 0;
+        this.fadeToAction(this.actions.waving ? 'waving' : 'idle', 0.3);
       }
+    } else if (this.state === 'waving') {
+      const target = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.x = THREE.MathUtils.lerp(this.modelRoot.position.x, target.x, 1 - Math.exp(-5 * dt));
+      this.modelRoot.position.y = meadowY;
+      this.modelRoot.position.z = 0.25;
+      this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, 0.18, 1 - Math.exp(-6 * dt));
+
+      if (!this.coveringEyes && this.stateTimer >= 2.6) {
+        this.startLeaningOnCard();
+      }
+    } else if (this.state === 'head_shake') {
+      const target = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.x = THREE.MathUtils.lerp(this.modelRoot.position.x, target.x, 1 - Math.exp(-8 * dt));
+      this.modelRoot.position.y = meadowY;
+      this.modelRoot.position.z = 0.3;
+      this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, 0.12, 1 - Math.exp(-8 * dt));
+
+      if (!this.coveringEyes && this.stateTimer >= 2.3) {
+        this.startLeaningOnCard();
+      }
+    } else if (this.state === 'celebrating') {
+      const target = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.x = THREE.MathUtils.lerp(this.modelRoot.position.x, target.x * 0.55, 1 - Math.exp(-8 * dt));
+      this.modelRoot.position.y = meadowY;
+      this.modelRoot.position.z = 0.4;
+      this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, 0, 1 - Math.exp(-8 * dt));
     } else if (this.state === 'leaning') {
-      this.leanBlend = THREE.MathUtils.lerp(this.leanBlend, 1, 1 - Math.exp(-8 * dt));
+      this.leanBlend = THREE.MathUtils.lerp(this.leanBlend, this.coveringEyes ? 0 : 1, 1 - Math.exp(-8 * dt));
       const target = this.getCardLeanWorldPos(this.leanSide);
       this.modelRoot.position.x = THREE.MathUtils.lerp(this.modelRoot.position.x, target.x, 1 - Math.exp(-6 * dt));
       this.modelRoot.position.y = THREE.MathUtils.lerp(this.modelRoot.position.y, target.y, 1 - Math.exp(-6 * dt));
-      this.modelRoot.position.z = 0.2;
+      this.modelRoot.position.z = 0.22;
 
-      // Turn slightly outward while shoulder rests against the card edge
-      const leanYaw = this.leanSide < 0 ? -0.32 : 0.32;
+      // Turn slightly outward while shoulder rests against card edge, or face forward when covering eyes
+      const leanYaw = this.coveringEyes ? 0 : (this.leanSide < 0 ? -0.32 : 0.32);
       this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, leanYaw, 1 - Math.exp(-6 * dt));
+    } else if (this.state === 'guard_enter') {
+      const leftPos = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.x = THREE.MathUtils.lerp(this.modelRoot.position.x, leftPos.x, 1 - Math.exp(-6 * dt));
+      this.modelRoot.position.y = meadowY;
+      this.modelRoot.position.z = 0.25;
+      this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, 0.28, 1 - Math.exp(-6 * dt));
 
-      if (!this.coveringEyes && this.stateTimer > 5.0) {
-        this.state = 'running';
-        this.stateTimer = 0;
-        this.nextActionAt = 5.5 + Math.random() * 4;
-        this.runDir = this.leanSide; // run away from the card edge
-        this.setLayerAboveCard(false);
-        this.fadeToAction('running', 0.25);
+      if (this.guardRoot) {
+        const rect = this.cardEl.getBoundingClientRect();
+        const grabX = this.screenXToWorldX(rect.right + 20);
+        this.guardX -= dt * 1.35;
+        this.guardRoot.position.set(Math.max(this.guardX, grabX), meadowY, 0.28);
+        this.guardRoot.rotation.y = -Math.PI * 0.48;
+        if (this.guardActions.walk) this.guardActions.walk.setEffectiveTimeScale(0.75);
+
+        if (this.guardX <= grabX + 0.05 || this.stateTimer >= 2.1) {
+          this.guardX = grabX;
+          this.state = 'guard_pull_start';
+          this.stateTimer = 0;
+          this.fadeGuardToAction(this.guardActions.pullStart ? 'pullStart' : 'pullLoop', 0.2);
+          if (this.guardActions.pullStart) this.guardActions.pullStart.setEffectiveTimeScale(0.58);
+        }
       }
-    } else if (this.state === 'dancing') {
-      this.dancePhase += dt * 7.5;
-      const grooveSide = Math.sin(this.dancePhase * 0.5) * 0.12;
-      const grooveHop = Math.abs(Math.sin(this.dancePhase)) * 0.06;
-      this.modelRoot.position.y = meadowY + grooveHop;
-      this.modelRoot.position.x += grooveSide * dt;
-      this.modelRoot.rotation.y = THREE.MathUtils.lerp(
-        this.modelRoot.rotation.y,
-        Math.sin(this.dancePhase * 0.5) * 0.35,
-        1 - Math.exp(-8 * dt)
-      );
+    } else if (this.state === 'guard_pull_start') {
+      const dur = 1.9;
+      const t = Math.min(this.stateTimer / dur, 1);
+      this.setCardOffsetPx(-90 + 45 * t);
 
-      if (!this.coveringEyes && this.stateTimer > 4.8) {
-        this.state = 'running';
-        this.stateTimer = 0;
-        this.nextActionAt = 5.5 + Math.random() * 4;
-        this.setLayerAboveCard(false);
-        this.fadeToAction('running', 0.25);
+      const leftPos = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.set(THREE.MathUtils.lerp(this.modelRoot.position.x, leftPos.x, 1 - Math.exp(-6 * dt)), meadowY, 0.25);
+
+      if (this.guardRoot) {
+        const rect = this.cardEl.getBoundingClientRect();
+        this.guardX = this.screenXToWorldX(rect.right + 20);
+        this.guardRoot.position.set(this.guardX, meadowY, 0.28);
+        this.guardRoot.rotation.y = -Math.PI * 0.48;
       }
-    } else if (this.state === 'jumping_to_box') {
-      this.jumpProgress += dt / 0.7;
-      const t = Math.min(this.jumpProgress, 1);
-      const arc = Math.sin(t * Math.PI) * 1.15;
-
-      this.modelRoot.position.lerpVectors(this.jumpStartPos, this.jumpEndPos, t);
-      this.modelRoot.position.y += arc;
-      this.modelRoot.rotation.y = THREE.MathUtils.lerp(
-        this.modelRoot.rotation.y,
-        0,
-        1 - Math.exp(-8 * dt)
-      );
 
       if (t >= 1) {
-        this.state = 'sitting';
+        this.state = 'guard_pull_loop';
         this.stateTimer = 0;
+        this.fadeGuardToAction(this.guardActions.pullLoop ? 'pullLoop' : 'pointing', 0.2);
+        if (this.guardActions.pullLoop) this.guardActions.pullLoop.setEffectiveTimeScale(0.58);
       }
-    } else if (this.state === 'sitting') {
-      const sitY = this.getCardSitRootY();
-      this.modelRoot.position.set(0, sitY, 0.25);
-      this.modelRoot.rotation.y = THREE.MathUtils.lerp(
-        this.modelRoot.rotation.y,
-        this.coveringEyes ? 0 : Math.sin(this.stateTimer * 0.8) * 0.1,
-        1 - Math.exp(-6 * dt)
-      );
+    } else if (this.state === 'guard_pull_loop') {
+      const dur = 4.2;
+      const startOff = -45;
+      const endOff = 48;
+      const t = Math.min(this.stateTimer / dur, 1);
+      const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      this.setCardOffsetPx(startOff + (endOff - startOff) * eased);
 
-      if (!this.coveringEyes && this.stateTimer > 6.5) {
-        this.startHopDown();
+      const leftPos = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.set(THREE.MathUtils.lerp(this.modelRoot.position.x, leftPos.x, 1 - Math.exp(-6 * dt)), meadowY, 0.25);
+
+      if (this.guardRoot) {
+        const rect = this.cardEl.getBoundingClientRect();
+        this.guardX = this.screenXToWorldX(rect.right + 20);
+        this.guardRoot.position.set(this.guardX, meadowY, 0.28);
+        this.guardRoot.rotation.y = -Math.PI * 0.48;
       }
-    } else if (this.state === 'hopping_down') {
-      this.jumpProgress += dt / 0.65;
-      const t = Math.min(this.jumpProgress, 1);
-      const arc = Math.sin(t * Math.PI) * 0.85;
 
-      this.modelRoot.position.lerpVectors(this.jumpStartPos, this.jumpEndPos, t);
-      this.modelRoot.position.y += arc;
-
-      const targetYaw = this.runDir > 0 ? Math.PI * 0.48 : -Math.PI * 0.48;
-      this.modelRoot.rotation.y = THREE.MathUtils.lerp(
-        this.modelRoot.rotation.y,
-        targetYaw,
-        1 - Math.exp(-8 * dt)
-      );
-
-      if (t > 0.55) {
-        this.setLayerAboveCard(false);
-      }
       if (t >= 1) {
-        this.runX = this.jumpEndPos.x;
-        this.state = 'running';
+        this.state = 'guard_pull_stop';
         this.stateTimer = 0;
-        this.nextActionAt = 5.5 + Math.random() * 4;
+        this.fadeGuardToAction(this.guardActions.pullStop ? 'pullStop' : 'pointing', 0.22);
+        if (this.guardActions.pullStop) this.guardActions.pullStop.setEffectiveTimeScale(0.65);
       }
+    } else if (this.state === 'guard_pull_stop') {
+      const dur = 1.8;
+      const t = Math.min(this.stateTimer / dur, 1);
+      this.setCardOffsetPx(48 * (1 - t));
+
+      const leftPos = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.set(THREE.MathUtils.lerp(this.modelRoot.position.x, leftPos.x, 1 - Math.exp(-6 * dt)), meadowY, 0.25);
+
+      if (this.guardRoot) {
+        const rect = this.cardEl.getBoundingClientRect();
+        this.guardX = this.screenXToWorldX(rect.right + 22);
+        this.guardRoot.position.set(this.guardX, meadowY, 0.28);
+        this.guardRoot.rotation.y = THREE.MathUtils.lerp(
+          this.guardRoot.rotation.y,
+          t > 0.65 ? -0.22 : -Math.PI * 0.48,
+          1 - Math.exp(-6 * dt)
+        );
+      }
+
+      if (t >= 1) {
+        this.setCardOffsetPx(0);
+        this.state = 'guard_point';
+        this.stateTimer = 0;
+        this.fadeGuardToAction(this.guardActions.pointing ? 'pointing' : 'walk', 0.25);
+        if (this.guardActions.pointing) this.guardActions.pointing.setEffectiveTimeScale(1.0);
+      }
+    } else if (this.state === 'guard_point' || this.state === 'guard_hold') {
+      const leftPos = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.x = THREE.MathUtils.lerp(this.modelRoot.position.x, leftPos.x, 1 - Math.exp(-6 * dt));
+      this.modelRoot.position.y = meadowY;
+      this.modelRoot.position.z = 0.25;
+      this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, 0.24, 1 - Math.exp(-6 * dt));
+
+      if (this.guardRoot) {
+        const rightPos = this.getCardLeanWorldPos(1);
+        this.guardRoot.position.x = THREE.MathUtils.lerp(this.guardRoot.position.x, rightPos.x, 1 - Math.exp(-6 * dt));
+        this.guardRoot.position.y = meadowY;
+        this.guardRoot.position.z = 0.28;
+        this.guardRoot.rotation.y = THREE.MathUtils.lerp(this.guardRoot.rotation.y, -0.22, 1 - Math.exp(-6 * dt));
+      }
+    } else if (this.state === 'sched_wave') {
+      const target = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.x = THREE.MathUtils.lerp(this.modelRoot.position.x, target.x, 1 - Math.exp(-6 * dt));
+      this.modelRoot.position.y = THREE.MathUtils.lerp(this.modelRoot.position.y, meadowY, 1 - Math.exp(-6 * dt));
+      this.modelRoot.position.z = 0.25;
+      this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, 0.16, 1 - Math.exp(-6 * dt));
+
+      if (this.stateTimer >= 2.2) {
+        this.state = 'sched_yawn';
+        this.stateTimer = 0;
+        this.fadeToAction(this.actions.yawn ? 'yawn' : 'idle', 0.28);
+      }
+    } else if (this.state === 'sched_yawn') {
+      const target = this.getCardLeanWorldPos(-1);
+      this.modelRoot.position.x = THREE.MathUtils.lerp(this.modelRoot.position.x, target.x, 1 - Math.exp(-6 * dt));
+      this.modelRoot.position.y = meadowY;
+      this.modelRoot.position.z = 0.25;
+      this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, 0.12, 1 - Math.exp(-6 * dt));
+
+      if (this.stateTimer >= 3.8) {
+        const rect = this.cardEl.getBoundingClientRect();
+        this.jumpStartPos.copy(this.modelRoot.position);
+        this.jumpEndPos.set(
+          this.screenXToWorldX(rect.left + rect.width * 0.52),
+          this.getCardTopWorldY() - 0.05,
+          0.3
+        );
+        this.jumpProgress = 0;
+        this.state = 'sched_hop_to_sleep';
+        this.stateTimer = 0;
+        this.fadeToAction(this.actions.sleep ? 'sleep' : 'sitting', 0.35);
+      }
+    } else if (this.state === 'sched_hop_to_sleep') {
+      const rect = this.cardEl.getBoundingClientRect();
+      this.jumpEndPos.set(
+        this.screenXToWorldX(rect.left + rect.width * 0.52),
+        this.getCardTopWorldY() - 0.05,
+        0.3
+      );
+      this.jumpProgress = Math.min(this.stateTimer / 0.7, 1);
+      const t = this.jumpProgress;
+      const arc = Math.sin(Math.PI * t) * 0.9;
+      this.modelRoot.position.x = THREE.MathUtils.lerp(this.jumpStartPos.x, this.jumpEndPos.x, t);
+      this.modelRoot.position.y = THREE.MathUtils.lerp(this.jumpStartPos.y, this.jumpEndPos.y, t) + arc;
+      this.modelRoot.position.z = THREE.MathUtils.lerp(this.jumpStartPos.z, this.jumpEndPos.z, t);
+      this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, 0.15, 1 - Math.exp(-8 * dt));
+
+      if (t >= 1) {
+        this.state = 'sched_sleep';
+        this.stateTimer = 0;
+      }
+    } else if (this.state === 'sched_sleep') {
+      const rect = this.cardEl.getBoundingClientRect();
+      const sleepX = this.screenXToWorldX(rect.left + rect.width * 0.52);
+      const sleepY = this.getCardTopWorldY() - 0.05;
+      this.modelRoot.position.x = THREE.MathUtils.lerp(this.modelRoot.position.x, sleepX, 1 - Math.exp(-8 * dt));
+      this.modelRoot.position.y = THREE.MathUtils.lerp(this.modelRoot.position.y, sleepY, 1 - Math.exp(-8 * dt));
+      this.modelRoot.position.z = 0.3;
+      this.modelRoot.rotation.y = THREE.MathUtils.lerp(this.modelRoot.rotation.y, 0.15, 1 - Math.exp(-8 * dt));
     }
 
     if (this.state !== 'leaning') {

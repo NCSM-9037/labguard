@@ -81,6 +81,17 @@ export interface KioskAuthResult {
   };
 }
 
+export interface ClosedSessionSuspensionInfo {
+  logout_reason: LogoutReason | null;
+  suspension: {
+    student_name: string;
+    roll_no: string;
+    is_suspended_indefinitely: boolean;
+    suspended_until: string | null;
+    suspension_reason: string | null;
+  } | null;
+}
+
 export interface KioskRepository {
   findComputerByTokenHash(tokenHash: string): Promise<ComputerRecord | null>;
   updateComputerStatus(computerId: string, status: ComputerStatus, heartbeatAt: string): Promise<void>;
@@ -95,5 +106,6 @@ export interface KioskRepository {
   createSession(studentId: string, computerId: string, nowIso: string): Promise<SessionRecord>;
   closeSession(sessionId: string, computerId: string, reason: LogoutReason, nowIso: string): Promise<SessionRecord | null>;
   touchSession(sessionId: string, computerId: string, nowIso: string): Promise<SessionRecord | null>;
+  findClosedSessionSuspensionInfo?(sessionId: string, computerId: string): Promise<ClosedSessionSuspensionInfo | null>;
   writeAuditLog(actorType: 'admin' | 'student' | 'computer' | 'system', actorId: string, action: string, details: Record<string, unknown>): Promise<void>;
 }

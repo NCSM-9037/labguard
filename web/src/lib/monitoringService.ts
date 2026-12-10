@@ -1,4 +1,5 @@
 import { KioskServiceError } from './kioskService';
+import type { ClosedSessionSuspensionInfo, LogoutReason } from './kioskTypes';
 import type {
   ComputerLiveView,
   MonitoringRepository,
@@ -30,11 +31,24 @@ export async function recordSessionTelemetry(
   computerId: string,
   input: TelemetryDeltaInput,
   now: Date = new Date()
-): Promise<{ ok: true; force_logout: boolean }> {
+): Promise<{
+  ok: true;
+  force_logout: boolean;
+  logout_reason?: LogoutReason;
+  suspension?: ClosedSessionSuspensionInfo['suspension'];
+}> {
   const nowIso = now.toISOString();
   const active = await repo.findActiveSessionForTelemetry(input.session_id, computerId);
   if (!active) {
-    return { ok: true, force_logout: true };
+    const closedInfo =
+      (await repo.findClosedSessionSuspensionInfo?.(input.session_id, computerId)) ?? null;
+    return {
+      ok: true,
+      force_logout: true,
+      ...(closedInfo?.logout_reason === 'suspended'
+        ? { logout_reason: 'suspended' as const, suspension: closedInfo.suspension }
+        : {}),
+    };
   }
 
   for (const app of input.app_deltas) {

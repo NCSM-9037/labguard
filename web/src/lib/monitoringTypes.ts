@@ -1,4 +1,4 @@
-import type { ComputerStatus, LogoutReason } from './kioskTypes';
+import type { ClosedSessionSuspensionInfo, ComputerStatus, LogoutReason } from './kioskTypes';
 
 export interface TelemetryDeltaInput {
   session_id: string;
@@ -101,6 +101,10 @@ export interface MonitoringRepository {
     reason: LogoutReason,
     nowIso: string
   ): Promise<{ session_id: string; student_id: string } | null>;
+  findClosedSessionSuspensionInfo?(
+    sessionId: string,
+    computerId: string
+  ): Promise<ClosedSessionSuspensionInfo | null>;
   markComputerStatusOfflineOrLocked(computerId: string, status: ComputerStatus): Promise<void>;
   writeAuditLog(
     actorType: 'admin' | 'student' | 'computer' | 'system',

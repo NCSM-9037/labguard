@@ -7,6 +7,7 @@ import {
   verifyStudentPassword,
 } from './security';
 import type {
+  ClosedSessionSuspensionInfo,
   ComputerRecord,
   KioskAuthResult,
   KioskBootstrapPayload,
@@ -308,19 +309,32 @@ export async function recordHeartbeat(
   computer: ComputerRecord,
   sessionId?: string,
   now: Date = new Date()
-): Promise<{ ok: true; force_logout: boolean }> {
+): Promise<{
+  ok: true;
+  force_logout: boolean;
+  logout_reason?: LogoutReason;
+  suspension?: ClosedSessionSuspensionInfo['suspension'];
+}> {
   const nowIso = now.toISOString();
   let forceLogout = false;
+  let closedInfo: ClosedSessionSuspensionInfo | null = null;
 
   if (sessionId) {
     const active = await repo.touchSession(sessionId, computer.id, nowIso);
     if (!active) {
       forceLogout = true;
+      closedInfo = (await repo.findClosedSessionSuspensionInfo?.(sessionId, computer.id)) ?? null;
     }
     await repo.updateComputerStatus(computer.id, active ? 'online' : 'locked', nowIso);
   } else {
     await repo.updateComputerStatus(computer.id, 'locked', nowIso);
   }
 
-  return { ok: true, force_logout: forceLogout };
+  return {
+    ok: true,
+    force_logout: forceLogout,
+    ...(forceLogout && closedInfo?.logout_reason === 'suspended'
+      ? { logout_reason: 'suspended' as const, suspension: closedInfo.suspension }
+      : {}),
+  };
 }

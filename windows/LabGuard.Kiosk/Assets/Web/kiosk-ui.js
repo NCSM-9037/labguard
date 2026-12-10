@@ -1,4 +1,4 @@
-import { KioskCharacterController } from './character-3d.js?v=6';
+import { KioskCharacterController } from './character-3d.js?v=8';
 
 const MIN_PASSWORD_LENGTH = 4;
 
@@ -11,7 +11,10 @@ const state = {
   bootstrapLoading: false,
 };
 
+let forcedSuspendedView = false;
+
 const els = {
+  loginCard: document.getElementById('login-card'),
   title: document.getElementById('card-title'),
   subtitle: document.getElementById('card-subtitle'),
   alert: document.getElementById('alert-box'),
@@ -19,6 +22,11 @@ const els = {
   viewBatches: document.getElementById('view-batches'),
   viewStudents: document.getElementById('view-students'),
   viewPassword: document.getElementById('view-password'),
+  viewSuspended: document.getElementById('view-suspended'),
+  suspendedStudentName: document.getElementById('suspended-student-name'),
+  suspendedUntilText: document.getElementById('suspended-until-text'),
+  suspendedReasonText: document.getElementById('suspended-reason-text'),
+  suspendedBackBtn: document.getElementById('suspended-back-btn'),
   loadingText: document.getElementById('loading-text'),
   retryBtn: document.getElementById('retry-btn'),
   batchSearch: document.getElementById('batch-search'),
@@ -76,8 +84,20 @@ function sendToHost(action, payload = {}) {
 window.chrome?.webview?.addEventListener('message', (event) => {
   const msg = event.data;
   if (msg?.type === 'reset_kiosk') {
-    resetToBatches();
-    loadBootstrap();
+    if (msg.reason === 'suspended') {
+      showSuspendedView(msg.suspension || {});
+      loadBootstrap();
+    } else if (msg.reason === 'schedule') {
+      forcedSuspendedView = false;
+      resetToBatches();
+      syncScheduleLockState();
+      loadBootstrap();
+    } else {
+      forcedSuspendedView = false;
+      resetToBatches();
+      character3d.resetIntro();
+      loadBootstrap();
+    }
     return;
   }
   if (msg?.type === 'network_online') {
@@ -114,9 +134,36 @@ function showView(viewName) {
   els.viewBatches.classList.toggle('hidden', viewName !== 'batches');
   els.viewStudents.classList.toggle('hidden', viewName !== 'students');
   els.viewPassword.classList.toggle('hidden', viewName !== 'password');
+  els.viewSuspended?.classList.toggle('hidden', viewName !== 'suspended');
+  els.loginCard?.classList.toggle('suspended-mode', viewName === 'suspended');
+}
+
+function showSuspendedView(suspInfo) {
+  forcedSuspendedView = true;
+  const studentName = suspInfo?.student_name || suspInfo?.full_name || 'Student Account';
+  const roll = suspInfo?.roll_no ? ` (${suspInfo.roll_no})` : '';
+  const untilMsg = suspInfo?.is_suspended_indefinitely
+    ? 'Suspended until lifted by the lab administrator.'
+    : suspInfo?.suspended_until
+      ? `Suspended until ${new Date(suspInfo.suspended_until).toLocaleString()}`
+      : 'Suspended by lab administrator.';
+  const reasonText = suspInfo?.suspension_reason
+    ? `Reason: ${suspInfo.suspension_reason}`
+    : 'Please contact your lab administrator for assistance.';
+
+  if (els.suspendedStudentName) els.suspendedStudentName.textContent = `${studentName}${roll}`;
+  if (els.suspendedUntilText) els.suspendedUntilText.textContent = untilMsg;
+  if (els.suspendedReasonText) els.suspendedReasonText.textContent = reasonText;
+
+  els.title.textContent = 'Account Suspended';
+  els.subtitle.textContent = 'Access to this workstation is restricted.';
+  showError('');
+  showView('suspended');
+  character3d.playSuspended();
 }
 
 function resetToBatches() {
+  forcedSuspendedView = false;
   state.selectedBatch = null;
   state.selectedStudent = null;
   els.batchSearch.value = '';
@@ -201,13 +248,13 @@ function renderStudents() {
 
 function selectStudent(student) {
   if (student.is_suspended) {
-    const untilMsg = student.is_suspended_indefinitely
-      ? 'until lifted by the lab administrator'
-      : `until ${new Date(student.suspended_until).toLocaleString()}`;
-    const reasonSuffix = student.suspension_reason
-      ? ` Reason: ${student.suspension_reason}.`
-      : '';
-    showError(`${student.full_name}'s account is suspended ${untilMsg}.${reasonSuffix}`);
+    showSuspendedView({
+      student_name: student.full_name,
+      roll_no: student.roll_no,
+      is_suspended_indefinitely: student.is_suspended_indefinitely,
+      suspended_until: student.suspended_until,
+      suspension_reason: student.suspension_reason,
+    });
     return;
   }
 
@@ -249,16 +296,22 @@ async function loadBootstrap() {
   }
 
   state.bootstrapLoading = true;
-  showView('loading');
-  els.loadingText.textContent = 'Connecting to lab server...';
-  els.retryBtn.classList.add('hidden');
+  const preserveOverlay =
+    forcedSuspendedView || Boolean(activeScheduleLock) || Boolean(activeUpdateLock);
+  if (!preserveOverlay) {
+    showView('loading');
+    els.loadingText.textContent = 'Connecting to lab server...';
+    els.retryBtn.classList.add('hidden');
+  }
 
   try {
     const resp = await sendToHost('bootstrap');
     if (!resp.success || !resp.data) {
       els.connDot.className = 'status-dot offline';
-      els.loadingText.textContent = resp.error || 'Waiting for server connection...';
-      els.retryBtn.classList.remove('hidden');
+      if (!forcedSuspendedView && !activeScheduleLock && !activeUpdateLock) {
+        els.loadingText.textContent = resp.error || 'Waiting for server connection...';
+        els.retryBtn.classList.remove('hidden');
+      }
       state.bootstrapTimer = setTimeout(loadBootstrap, 4000);
       return;
     }
@@ -266,7 +319,9 @@ async function loadBootstrap() {
     els.connDot.className = 'status-dot online';
     els.pcLabel.textContent = resp.data.computer?.pc_name ?? 'LAB-PC';
     state.batches = resp.data.batches ?? [];
-    resetToBatches();
+    if (!forcedSuspendedView && !activeScheduleLock && !activeUpdateLock) {
+      resetToBatches();
+    }
     renderBatches();
     syncScheduleLockState();
   } finally {
@@ -283,6 +338,8 @@ function applyLockViews() {
   if (!viewSched || !viewUpd) return;
 
   if (activeUpdateLock && activeUpdateLock.required) {
+    forcedSuspendedView = false;
+    els.loginCard?.classList.remove('suspended-mode');
     document.getElementById('update-lock-title').textContent = 'System Update In Progress';
     document.getElementById('update-lock-version').textContent =
       `v${activeUpdateLock.current_version || '1.0.0'} → ${activeUpdateLock.target_version || 'latest'}`;
@@ -296,7 +353,7 @@ function applyLockViews() {
       errEl.classList.add('hidden');
     }
 
-    [els.viewLoading, els.viewBatches, els.viewStudents, els.viewPassword, viewSched].forEach((el) =>
+    [els.viewLoading, els.viewBatches, els.viewStudents, els.viewPassword, els.viewSuspended, viewSched].forEach((el) =>
       el?.classList.add('hidden')
     );
     els.title.textContent = 'Update Required';
@@ -309,10 +366,12 @@ function applyLockViews() {
   viewUpd.classList.add('hidden');
 
   if (activeScheduleLock) {
+    forcedSuspendedView = false;
+    els.loginCard?.classList.remove('suspended-mode');
     document.getElementById('sched-lock-title').textContent = activeScheduleLock.title || 'Scheduled Lock';
     document.getElementById('sched-lock-window').textContent =
       `Locked window: ${activeScheduleLock.start_time} – ${activeScheduleLock.end_time}`;
-    [els.viewLoading, els.viewBatches, els.viewStudents, els.viewPassword].forEach((el) =>
+    [els.viewLoading, els.viewBatches, els.viewStudents, els.viewPassword, els.viewSuspended].forEach((el) =>
       el?.classList.add('hidden')
     );
     els.title.textContent = 'Lab Locked';
@@ -325,31 +384,46 @@ function applyLockViews() {
 }
 
 function applyScheduleLockUi(lockInfo) {
-  const wasLocked = Boolean(activeScheduleLock || activeUpdateLock);
+  const wasSchedLocked = Boolean(activeScheduleLock);
+  const wasLocked = Boolean(activeScheduleLock || (activeUpdateLock && activeUpdateLock.required));
   activeScheduleLock = lockInfo || null;
   applyLockViews();
-  if (wasLocked && !activeScheduleLock && !activeUpdateLock) {
+  const isSchedNow = Boolean(activeScheduleLock) && !(activeUpdateLock && activeUpdateLock.required);
+  if (!wasSchedLocked && isSchedNow) {
+    character3d.playScheduleLock();
+  } else if (wasLocked && !activeScheduleLock && !(activeUpdateLock && activeUpdateLock.required) && !forcedSuspendedView) {
     resetToBatches();
     renderBatches();
+    character3d.resetIntro();
   }
 }
 
 function applyUpdateLockUi(updateInfo) {
-  const wasLocked = Boolean(activeScheduleLock || activeUpdateLock);
+  const wasUpdateRequired = Boolean(activeUpdateLock && activeUpdateLock.required);
+  const wasLocked = Boolean(activeScheduleLock || wasUpdateRequired);
   activeUpdateLock = updateInfo || null;
   applyLockViews();
-  if (wasLocked && !activeScheduleLock && !activeUpdateLock) {
+  const isUpdateRequiredNow = Boolean(activeUpdateLock && activeUpdateLock.required);
+  if (wasUpdateRequired && !isUpdateRequiredNow && activeScheduleLock) {
+    character3d.playScheduleLock();
+  } else if (wasLocked && !activeScheduleLock && !isUpdateRequiredNow && !forcedSuspendedView) {
     resetToBatches();
     renderBatches();
+    character3d.resetIntro();
   }
 }
 
 async function syncScheduleLockState() {
+  const wasSchedLocked = Boolean(activeScheduleLock);
   const resp = await sendToHost('get_session_state');
   if (resp?.success && resp.data) {
     activeScheduleLock = resp.data.active_schedule_lock ?? null;
     activeUpdateLock = resp.data.active_update ?? null;
     applyLockViews();
+    const isSchedNow = Boolean(activeScheduleLock) && !(activeUpdateLock && activeUpdateLock.required);
+    if (!wasSchedLocked && isSchedNow) {
+      character3d.playScheduleLock();
+    }
   }
 }
 
@@ -403,6 +477,12 @@ wirePasswordToggle('toggle-pw-2', els.confirmInput);
 els.batchSearch.addEventListener('input', renderBatches);
 els.studentSearch.addEventListener('input', renderStudents);
 document.getElementById('back-to-batches')?.addEventListener('click', resetToBatches);
+els.suspendedBackBtn?.addEventListener('click', () => {
+  forcedSuspendedView = false;
+  resetToBatches();
+  renderBatches();
+  character3d.dismissGuardAndReturnToLogin();
+});
 document.getElementById('back-to-students')?.addEventListener('click', () => {
   showError('');
   showView('students');
@@ -436,10 +516,12 @@ els.viewPassword.addEventListener('submit', async (e) => {
 
   if (!resp.success) {
     showError(resp.error || 'Authentication failed.');
+    character3d.playWrongPassword();
     return;
   }
 
-  character3d.setCoveringEyes(false);
+  els.submitBtn.textContent = 'Signed in!';
+  character3d.playLoginSuccess();
 });
 
 // Authorized-input-only & browser-shortcut guard on the Kiosk screen

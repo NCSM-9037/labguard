@@ -216,7 +216,11 @@ public sealed class ActivitySampler : IDisposable
             resp.Data.Value.TryGetProperty("force_logout", out var fl) &&
             fl.GetBoolean())
         {
-            ForceOrIdleLogoutTriggered?.Invoke("forced");
+            string reason = resp.Data.Value.TryGetProperty("logout_reason", out var lr) &&
+                            !string.IsNullOrWhiteSpace(lr.GetString())
+                ? lr.GetString()!
+                : "forced";
+            ForceOrIdleLogoutTriggered?.Invoke(reason);
         }
     }
 

@@ -297,7 +297,16 @@ public partial class MainWindow : Window
         {
             _activitySampler.Start(_activeSessionId, _idleLogoutMinutes, _enforceKioskLock);
         }
-        Hide();
+        _ = HideAfterCelebrationAsync(_activeSessionId);
+    }
+
+    private async Task HideAfterCelebrationAsync(string? expectedSessionId)
+    {
+        await Task.Delay(2200);
+        if (!string.IsNullOrEmpty(expectedSessionId) && _activeSessionId == expectedSessionId && !_isLoggingOut)
+        {
+            Hide();
+        }
     }
 
     private async Task LogoutAndLockAsync(string reason = "normal")
@@ -312,13 +321,25 @@ public partial class MainWindow : Window
             _permissionWindow?.Close();
             _permissionWindow = null;
 
+            object? suspensionPayload = null;
+            if (reason == "suspended")
+            {
+                var st = await _pipe.SendAsync(new PipeRequest { Action = "get_session_state" });
+                if (st.Success && st.Data is not null &&
+                    st.Data.Value.TryGetProperty("forced_suspension", out var fsEl) &&
+                    fsEl.ValueKind == JsonValueKind.Object)
+                {
+                    suspensionPayload = JsonSerializer.Deserialize<JsonElement>(fsEl.GetRawText());
+                }
+            }
+
             if (!string.IsNullOrEmpty(_activeSessionId))
             {
                 await _pipe.SendAsync(new PipeRequest
                 {
                     Action = "logout",
                     SessionId = _activeSessionId,
-                    Reason = reason
+                    Reason = reason == "suspended" ? "forced" : reason
                 });
                 _activeSessionId = null;
                 _activeStudentName = string.Empty;
@@ -337,7 +358,12 @@ public partial class MainWindow : Window
             if (KioskWebView.CoreWebView2 is not null)
             {
                 KioskWebView.CoreWebView2.PostWebMessageAsJson(
-                    JsonSerializer.Serialize(new { type = "reset_kiosk" }));
+                    JsonSerializer.Serialize(new
+                    {
+                        type = "reset_kiosk",
+                        reason,
+                        suspension = suspensionPayload,
+                    }));
             }
         }
         finally
