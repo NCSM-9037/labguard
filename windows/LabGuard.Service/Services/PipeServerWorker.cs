@@ -857,12 +857,22 @@ public sealed class PipeServerWorker : BackgroundService
 
     private async Task RunWatchdogLoopAsync(CancellationToken ct)
     {
+        var startedAt = DateTimeOffset.UtcNow;
+
         while (!ct.IsCancellationRequested)
         {
             if (_config.EnforceKioskLock)
             {
                 bool locked;
-                lock (_sessionLock) { locked = string.IsNullOrEmpty(_activeSessionId); }
+                HashSet<string>? allowedSnapshot = null;
+                lock (_sessionLock)
+                {
+                    locked = string.IsNullOrEmpty(_activeSessionId);
+                    if (!locked && _activeGrants.Count > 0)
+                    {
+                        allowedSnapshot = new HashSet<string>(_activeGrants.Keys, StringComparer.OrdinalIgnoreCase);
+                    }
+                }
 
                 if (locked && Process.GetProcessesByName("LabGuard.Kiosk").Length == 0)
                 {
@@ -878,6 +888,14 @@ public sealed class PipeServerWorker : BackgroundService
                             _logger.LogWarning(ex, "Watchdog could not launch LabGuard.Kiosk");
                         }
                     }
+                }
+
+                // Continuously close restricted tools (Task Manager, Settings, CMD, etc.) unless granted by Admin.
+                // Works even under Standard User accounts where HKLM/HKCU policy keys cannot be written.
+                bool updating = _updater.GetCurrentUpdate()?.Required == true;
+                if (!updating && (DateTimeOffset.UtcNow - startedAt).TotalSeconds >= 3)
+                {
+                    _policyManager.EnforceBlockedProcesses(allowedSnapshot);
                 }
             }
 

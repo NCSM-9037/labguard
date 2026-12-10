@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Security.Principal;
+using LabGuard.Shared.Security;
 using Microsoft.Win32;
 
 namespace LabGuard.Service.Services;
@@ -54,83 +56,121 @@ public sealed class WindowsPolicyManager
 
     public void ApplyStudentPolicies(string studentUsername, IReadOnlySet<string>? allowedResources = null)
     {
-        if (!TryResolveUserSid(studentUsername, out string sid))
-        {
-            return;
-        }
-
         allowedResources ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool allowTaskMgr = allowedResources.Contains("task_manager");
         bool allowSettings = allowedResources.Contains("settings");
         bool allowUsb = allowedResources.Contains("usb_storage");
         bool allowCmd = allowedResources.Contains("command_prompt");
 
+        bool useCurrentUser =
+            Environment.UserInteractive &&
+            (string.IsNullOrWhiteSpace(studentUsername) ||
+             string.Equals(Environment.UserName, studentUsername, StringComparison.OrdinalIgnoreCase));
+
+        RegistryKey? openedHive = null;
+        string targetLabel = studentUsername;
+        RegistryKey? userHive = null;
+
         try
         {
-            using var userHive = Registry.Users.OpenSubKey(sid, writable: true);
+            if (useCurrentUser)
+            {
+                userHive = Registry.CurrentUser;
+                targetLabel = Environment.UserName;
+            }
+            else if (TryResolveUserSid(studentUsername, out string sid))
+            {
+                openedHive = Registry.Users.OpenSubKey(sid, writable: true);
+                userHive = openedHive;
+                targetLabel = $"{studentUsername} ({sid})";
+            }
+
             if (userHive is null)
             {
-                _logger.LogInformation("Student hive HKU\\{Sid} is not currently loaded; skipping runtime apply.", sid);
+                _logger.LogInformation("Student hive for '{User}' is not currently loaded; skipping registry policy apply.", studentUsername);
                 return;
             }
 
-            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr", allowTaskMgr ? 0 : 1);
-            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableRegistryTools", 1);
-            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableLockWorkstation", 1);
-            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableChangePassword", 1);
-            SetDword(userHive, @"Software\Policies\Microsoft\Windows\System", "DisableCMD", allowCmd ? 0 : 2);
-
-            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoControlPanel", allowSettings ? 0 : 1);
-            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoWinKeys", 1);
-
-            var blockedNow = BlockedAdminTools.Where(tool =>
+            TryApplySection(() =>
             {
-                if (allowTaskMgr && tool == "taskmgr.exe") return false;
-                if (allowSettings && tool == "control.exe") return false;
-                if (allowCmd && (tool == "cmd.exe" || tool == "powershell.exe" || tool == "pwsh.exe")) return false;
-                return true;
-            }).ToArray();
+                SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr", allowTaskMgr ? 0 : 1);
+                SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableRegistryTools", 1);
+                SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableLockWorkstation", 1);
+                SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableChangePassword", 1);
+            });
 
-            SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "DisallowRun", blockedNow.Length > 0 ? 1 : 0);
-            userHive.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun", throwOnMissingSubKey: false);
-            using (var disallowKey = userHive.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun"))
+            TryApplySection(() =>
             {
+                SetDword(userHive, @"Software\Policies\Microsoft\Windows\System", "DisableCMD", allowCmd ? 0 : 2);
+            });
+
+            TryApplySection(() =>
+            {
+                SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoControlPanel", allowSettings ? 0 : 1);
+                SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoWinKeys", 1);
+
+                var blockedNow = BlockedAdminTools.Where(tool =>
+                {
+                    if (allowTaskMgr && tool == "taskmgr.exe") return false;
+                    if (allowSettings && tool == "control.exe") return false;
+                    if (allowCmd && (tool == "cmd.exe" || tool == "powershell.exe" || tool == "pwsh.exe")) return false;
+                    return true;
+                }).ToArray();
+
+                SetDword(userHive, @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "DisallowRun", blockedNow.Length > 0 ? 1 : 0);
+                userHive.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun", throwOnMissingSubKey: false);
+                using var disallowKey = userHive.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun");
                 for (int i = 0; i < blockedNow.Length; i++)
                 {
                     disallowKey.SetValue((i + 1).ToString(), blockedNow[i], RegistryValueKind.String);
                 }
-            }
+            });
 
             // USB removable storage read/write/execute policy
-            const string usbStorageGuid = @"{53f5630d-b6bf-11d0-94f2-00a0c91e9efb}";
-            int usbDeny = allowUsb ? 0 : 1;
-            SetDword(userHive, $@"Software\Policies\Microsoft\Windows\RemovableStorageDevices\{usbStorageGuid}", "Deny_Execute", 1);
-            SetDword(userHive, $@"Software\Policies\Microsoft\Windows\RemovableStorageDevices\{usbStorageGuid}", "Deny_Read", usbDeny);
-            SetDword(userHive, $@"Software\Policies\Microsoft\Windows\RemovableStorageDevices\{usbStorageGuid}", "Deny_Write", 1);
+            TryApplySection(() =>
+            {
+                const string usbStorageGuid = @"{53f5630d-b6bf-11d0-94f2-00a0c91e9efb}";
+                int usbDeny = allowUsb ? 0 : 1;
+                SetDword(userHive, $@"Software\Policies\Microsoft\Windows\RemovableStorageDevices\{usbStorageGuid}", "Deny_Execute", 1);
+                SetDword(userHive, $@"Software\Policies\Microsoft\Windows\RemovableStorageDevices\{usbStorageGuid}", "Deny_Read", usbDeny);
+                SetDword(userHive, $@"Software\Policies\Microsoft\Windows\RemovableStorageDevices\{usbStorageGuid}", "Deny_Write", 1);
+            });
 
             // Disable Sticky Keys (5x Shift) shortcut
-            using (var sticky = userHive.CreateSubKey(@"Control Panel\Accessibility\StickyKeys"))
+            TryApplySection(() =>
             {
+                using var sticky = userHive.CreateSubKey(@"Control Panel\Accessibility\StickyKeys");
                 sticky.SetValue("Flags", "506", RegistryValueKind.String);
-            }
+            });
 
-            // Hide Switch User on Ctrl+Alt+Del screen
-            using (var hklmSys = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"))
+            // Hide Switch User on Ctrl+Alt+Del screen (requires Administrator / LocalSystem; skipped gracefully in User-Mode)
+            TryApplySection(() =>
             {
+                using var hklmSys = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System");
                 hklmSys.SetValue("HideFastUserSwitching", 1, RegistryValueKind.DWord);
-            }
+            });
 
-            _logger.LogInformation("Applied OS-level Windows policies for {User} ({Sid}). Allowed={Allowed}",
-                studentUsername, sid, string.Join(",", allowedResources));
+            _logger.LogInformation("Applied Windows policies for {User}. Allowed={Allowed}",
+                targetLabel, string.Join(",", allowedResources));
         }
         catch (UnauthorizedAccessException)
         {
-            _logger.LogWarning("Insufficient privileges to write HKU\\{Sid} policies (run service as LocalSystem in production).", sid);
+            _logger.LogWarning("Insufficient privileges to open registry hive for {User}. Active process enforcement remains active.", targetLabel);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed applying student Windows policies.");
         }
+        finally
+        {
+            openedHive?.Dispose();
+        }
+    }
+
+    public void EnforceBlockedProcesses(IReadOnlySet<string>? allowedResources = null)
+    {
+        var blocked = ProcessRestrictionEvaluator.GetBlockedProcessNames(allowedResources);
+        KillProcessesByNames(blocked);
     }
 
     public void TerminateExpiredTools(IEnumerable<string> expiredResources)
@@ -138,33 +178,50 @@ public sealed class WindowsPolicyManager
         var procNames = new List<string>();
         foreach (string res in expiredResources)
         {
-            switch (res)
-            {
-                case "task_manager":
-                    procNames.Add("Taskmgr");
-                    break;
-                case "settings":
-                    procNames.Add("SystemSettings");
-                    break;
-                case "command_prompt":
-                    procNames.AddRange(["cmd", "powershell", "pwsh"]);
-                    break;
-            }
+            procNames.AddRange(ProcessRestrictionEvaluator.GetProcessNamesForPermission(res));
         }
 
+        KillProcessesByNames(procNames);
+    }
+
+    private static void KillProcessesByNames(IEnumerable<string> procNames)
+    {
         foreach (string name in procNames.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            foreach (var proc in System.Diagnostics.Process.GetProcessesByName(name))
+            foreach (var proc in Process.GetProcessesByName(name))
             {
                 try
                 {
-                    proc.Kill(entireProcessTree: true);
+                    if (proc.Id != Environment.ProcessId)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                    }
                 }
                 catch
                 {
                     // Ignore protected/exiting processes
                 }
+                finally
+                {
+                    proc.Dispose();
+                }
             }
+        }
+    }
+
+    private void TryApplySection(Action applyAction)
+    {
+        try
+        {
+            applyAction();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Standard user accounts cannot write HKLM or locked policy subkeys; continuous process enforcement still blocks them.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Skipping non-critical registry policy section.");
         }
     }
 

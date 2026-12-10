@@ -49,6 +49,17 @@ $configObj = [ordered]@{
 $configJson = $configObj | ConvertTo-Json -Depth 3
 Set-Content -Path (Join-Path $installDir "config.json") -Value $configJson -Encoding UTF8
 
+# Best-effort HKCU restrictions for Standard Account (process enforcer also blocks these live)
+try {
+  $hkcuSys = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+  $hkcuExp = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+  New-Item -Path $hkcuSys -Force -ErrorAction SilentlyContinue | Out-Null
+  New-Item -Path $hkcuExp -Force -ErrorAction SilentlyContinue | Out-Null
+  Set-ItemProperty -Path $hkcuSys -Name "DisableTaskMgr" -Value 1 -Type DWord -ErrorAction SilentlyContinue
+  Set-ItemProperty -Path $hkcuSys -Name "DisableRegistryTools" -Value 1 -Type DWord -ErrorAction SilentlyContinue
+  Set-ItemProperty -Path $hkcuExp -Name "NoControlPanel" -Value 1 -Type DWord -ErrorAction SilentlyContinue
+} catch { }
+
 # Auto-start Service + Kiosk on Windows login without UAC
 $svcExe = Join-Path $installDir "LabGuard.Service.exe"
 $kioskExe = Join-Path $installDir "LabGuard.Kiosk.exe"
