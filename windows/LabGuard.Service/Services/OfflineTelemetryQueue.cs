@@ -1,3 +1,4 @@
+using LabGuard.Shared.Security;
 using Microsoft.Data.Sqlite;
 
 namespace LabGuard.Service.Services;
@@ -13,8 +14,9 @@ public sealed class OfflineTelemetryQueue
 
     public OfflineTelemetryQueue()
     {
-        string programDataDir = @"C:\ProgramData\LabGuard";
-        string baseDir = Directory.Exists(programDataDir) ? programDataDir : AppContext.BaseDirectory;
+        string baseDir = RuntimePathResolver.ResolveDataDirectory(
+            AppContext.BaseDirectory,
+            @"C:\ProgramData\LabGuard");
         string dbPath = Path.Combine(baseDir, "offline_queue.db");
         _connectionString = $"Data Source={dbPath}";
         InitializeSchema();

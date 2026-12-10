@@ -39,10 +39,12 @@ Write-Host "Installing LabGuard for PC '$PcName' (Student Windows account: '$Stu
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
 
-# Stop existing service/kiosk if upgrading
+# Stop existing service/kiosk if upgrading and clean up any conflicting User-Mode startup hook
 sc.exe stop LabGuardService 2>$null | Out-Null
 Stop-Process -Name "LabGuard.Kiosk","LabGuard.Service" -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
+$userStartupVbs = "C:\Users\$StudentUsername\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\LabGuardStart.vbs"
+if (Test-Path $userStartupVbs) { Remove-Item -Path $userStartupVbs -Force -ErrorAction SilentlyContinue }
 
 # Copy binaries & assets
 Copy-Item -Path "$PSScriptRoot\*" -Destination $installDir -Recurse -Force

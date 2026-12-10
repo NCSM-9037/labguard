@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private bool _enforceKioskLock;
     private int _idleLogoutMinutes = 15;
     private bool _allowClose;
+    private bool _isLoggingOut;
     private string? _activeSessionId;
     private string _activeStudentName = string.Empty;
     private string? _activeScreenWatchId;
@@ -275,38 +276,47 @@ public partial class MainWindow : Window
 
     private async Task LogoutAndLockAsync(string reason = "normal")
     {
-        await _activitySampler.FlushNowAsync();
-        _activitySampler.Stop();
-        StopUsbWatch();
-        _permissionWindow?.Close();
-        _permissionWindow = null;
-
-        if (!string.IsNullOrEmpty(_activeSessionId))
+        if (_isLoggingOut) return;
+        _isLoggingOut = true;
+        try
         {
-            await _pipe.SendAsync(new PipeRequest
+            await _activitySampler.FlushNowAsync();
+            _activitySampler.Stop();
+            StopUsbWatch();
+            _permissionWindow?.Close();
+            _permissionWindow = null;
+
+            if (!string.IsNullOrEmpty(_activeSessionId))
             {
-                Action = "logout",
-                SessionId = _activeSessionId,
-                Reason = reason
-            });
-            _activeSessionId = null;
-            _activeStudentName = string.Empty;
+                await _pipe.SendAsync(new PipeRequest
+                {
+                    Action = "logout",
+                    SessionId = _activeSessionId,
+                    Reason = reason
+                });
+                _activeSessionId = null;
+                _activeStudentName = string.Empty;
+            }
+
+            if (_trayIcon is not null)
+            {
+                _trayIcon.Visible = false;
+            }
+
+            ApplyWindowLockMode(_enforceKioskLock);
+            Show();
+            Activate();
+            _ = RefreshScheduleLockOverlayAsync();
+
+            if (KioskWebView.CoreWebView2 is not null)
+            {
+                KioskWebView.CoreWebView2.PostWebMessageAsJson(
+                    JsonSerializer.Serialize(new { type = "reset_kiosk" }));
+            }
         }
-
-        if (_trayIcon is not null)
+        finally
         {
-            _trayIcon.Visible = false;
-        }
-
-        ApplyWindowLockMode(_enforceKioskLock);
-        Show();
-        Activate();
-        _ = RefreshScheduleLockOverlayAsync();
-
-        if (KioskWebView.CoreWebView2 is not null)
-        {
-            KioskWebView.CoreWebView2.PostWebMessageAsJson(
-                JsonSerializer.Serialize(new { type = "reset_kiosk" }));
+            _isLoggingOut = false;
         }
     }
 

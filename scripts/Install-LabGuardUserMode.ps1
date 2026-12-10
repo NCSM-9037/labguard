@@ -16,6 +16,20 @@ $startupDir = [Environment]::GetFolderPath("Startup")
 
 Write-Host "Installing LabGuard (User-Mode) to '$installDir' for PC '$PcName'..." -ForegroundColor Cyan
 
+# Avoid running alongside an old Admin Windows Service or duplicate scheduled tasks
+$existingSvc = Get-Service -Name "LabGuardService" -ErrorAction SilentlyContinue
+if ($existingSvc) {
+  try {
+    sc.exe stop LabGuardService 2>$null | Out-Null
+    sc.exe delete LabGuardService 2>$null | Out-Null
+  } catch { }
+  $svcNow = Get-Service -Name "LabGuardService" -ErrorAction SilentlyContinue
+  if ($svcNow -and $svcNow.Status -eq 'Running') {
+    Write-Warning "Windows Service 'LabGuardService' is running on this PC. If switching from Admin mode to User-Mode, stop/remove it from an Admin shell or they will conflict."
+  }
+}
+Unregister-ScheduledTask -TaskName "LabGuardKioskAutostart" -Confirm:$false -ErrorAction SilentlyContinue
+
 Stop-Process -Name "LabGuard.Kiosk","LabGuard.Service" -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LabGuard.Shared;
 using LabGuard.Shared.Models;
+using LabGuard.Shared.Security;
 
 namespace LabGuard.Service.Services;
 
@@ -14,15 +15,11 @@ public static class ConfigLoader
 
     public static LabGuardConfig Load()
     {
-        string localProdPath = Path.Combine(AppContext.BaseDirectory, "config.json");
-        string localDevPath = Path.Combine(AppContext.BaseDirectory, "config.dev.json");
-        string targetPath = File.Exists(LabGuardConstants.ProgramDataConfigPath)
-            ? LabGuardConstants.ProgramDataConfigPath
-            : File.Exists(localProdPath)
-            ? localProdPath
-            : localDevPath;
+        string? targetPath = RuntimePathResolver.ResolveConfigPath(
+            AppContext.BaseDirectory,
+            LabGuardConstants.ProgramDataConfigPath);
 
-        if (!File.Exists(targetPath))
+        if (string.IsNullOrEmpty(targetPath) || !File.Exists(targetPath))
         {
             return new LabGuardConfig();
         }

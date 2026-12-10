@@ -7,6 +7,7 @@ using System.Text.Json;
 using LabGuard.Shared;
 using LabGuard.Shared.Models;
 using LabGuard.Shared.Scheduling;
+using LabGuard.Shared.Security;
 
 namespace LabGuard.Service.Services;
 
@@ -21,6 +22,7 @@ public sealed class PipeServerWorker : BackgroundService
     private readonly GitHubAutoUpdater _updater;
     private readonly object _sessionLock = new();
     private string? _activeSessionId;
+    private string? _serverForceLogoutSessionId;
     private string _appliedBlocklistHash = string.Empty;
     private string _appliedSchedulesHash = string.Empty;
     private List<ScheduleRuleDto> _cachedSchedules = [];
@@ -197,6 +199,7 @@ public sealed class PipeServerWorker : BackgroundService
                 lock (_sessionLock)
                 {
                     _activeSessionId = null;
+                    _serverForceLogoutSessionId = null;
                     _forceLogoutReason = "forced";
                 }
                 _offlineQueue.ClearActiveSession();
@@ -249,7 +252,12 @@ public sealed class PipeServerWorker : BackgroundService
                     res.Data.Value.TryGetProperty("force_logout", out var fl) &&
                     fl.GetBoolean())
                 {
-                    lock (_sessionLock) { _activeSessionId = null; }
+                    lock (_sessionLock)
+                    {
+                        _serverForceLogoutSessionId = req.SessionId ?? _activeSessionId;
+                        _activeSessionId = null;
+                        _forceLogoutReason = "forced";
+                    }
                     ClearAllTemporaryPermissions();
                 }
                 return res;
@@ -258,6 +266,7 @@ public sealed class PipeServerWorker : BackgroundService
             case "get_session_state":
             {
                 string? sid;
+                string? serverForceSid;
                 ScheduleRuleDto? activeLock;
                 string logoutReason;
                 string? watchId;
@@ -265,16 +274,49 @@ public sealed class PipeServerWorker : BackgroundService
                 lock (_sessionLock)
                 {
                     sid = _activeSessionId;
+                    serverForceSid = _serverForceLogoutSessionId;
                     activeLock = _activeScheduleLock;
                     logoutReason = _forceLogoutReason;
                     watchId = _activeScreenWatchId;
                     watchStatus = _activeScreenWatchStatus;
                 }
+
+                // If service restarted mid-session or lost in-memory state while Kiosk still holds a session ID,
+                // verify with the server rather than immediately kicking the student out as a false forced logout.
+                if (string.IsNullOrEmpty(sid) && !string.IsNullOrEmpty(req.SessionId) && serverForceSid != req.SessionId)
+                {
+                    var verify = await _api.HeartbeatAsync(req.SessionId, ct);
+                    if (verify.Success && verify.Data is not null)
+                    {
+                        bool remoteForced = verify.Data.Value.TryGetProperty("force_logout", out var vfl) && vfl.GetBoolean();
+                        lock (_sessionLock)
+                        {
+                            if (remoteForced)
+                            {
+                                _serverForceLogoutSessionId = req.SessionId;
+                                serverForceSid = req.SessionId;
+                                _forceLogoutReason = "forced";
+                                logoutReason = "forced";
+                            }
+                            else
+                            {
+                                _activeSessionId = req.SessionId;
+                                sid = req.SessionId;
+                                _offlineQueue.SetActiveSession(req.SessionId);
+                            }
+                        }
+                    }
+                }
+
+                bool confirmedForceLogout = RuntimePathResolver.ShouldForceLogoutFromSessionState(
+                    req.SessionId,
+                    serverForceSid);
+
                 var activeUpdate = _updater.GetCurrentUpdate();
                 var doc = JsonSerializer.SerializeToElement(new
                 {
                     active_session_id = sid,
-                    force_logout = !string.IsNullOrEmpty(req.SessionId) && sid != req.SessionId,
+                    force_logout = confirmedForceLogout,
                     force_logout_reason = logoutReason,
                     active_schedule_lock = activeLock is null
                         ? null
@@ -370,6 +412,8 @@ public sealed class PipeServerWorker : BackgroundService
             lock (_sessionLock)
             {
                 _activeSessionId = sid;
+                _serverForceLogoutSessionId = null;
+                _forceLogoutReason = "forced";
             }
             if (!string.IsNullOrEmpty(sid))
             {
@@ -406,6 +450,7 @@ public sealed class PipeServerWorker : BackgroundService
                     {
                         lock (_sessionLock)
                         {
+                            _serverForceLogoutSessionId = sid;
                             _activeSessionId = null;
                             _forceLogoutReason = "forced";
                         }
@@ -565,6 +610,7 @@ public sealed class PipeServerWorker : BackgroundService
                     if (!string.IsNullOrEmpty(_activeSessionId))
                     {
                         sidToLogout = _activeSessionId;
+                        _serverForceLogoutSessionId = sidToLogout;
                         _activeSessionId = null;
                         _forceLogoutReason = "shutdown";
                     }
@@ -664,6 +710,7 @@ public sealed class PipeServerWorker : BackgroundService
                     if (activeLock is not null && !string.IsNullOrEmpty(_activeSessionId))
                     {
                         sidToLogout = _activeSessionId;
+                        _serverForceLogoutSessionId = sidToLogout;
                         _activeSessionId = null;
                         _forceLogoutReason = "schedule";
                     }
