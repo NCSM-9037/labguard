@@ -10,6 +10,7 @@ namespace LabGuard.Kiosk.Services;
 public sealed class SecondaryMonitorCover : IDisposable
 {
     private readonly List<Window> _covers = [];
+    private bool _allowClose;
 
     public void ShowCovers()
     {
@@ -34,7 +35,10 @@ public sealed class SecondaryMonitorCover : IDisposable
                 Width = bounds.Width,
                 Height = bounds.Height,
             };
-            cover.Closing += (_, e) => e.Cancel = true;
+            cover.Closing += (_, e) =>
+            {
+                if (!_allowClose) e.Cancel = true;
+            };
             cover.Show();
             _covers.Add(cover);
         }
@@ -42,18 +46,26 @@ public sealed class SecondaryMonitorCover : IDisposable
 
     public void HideCovers()
     {
-        foreach (var cover in _covers)
+        _allowClose = true;
+        try
         {
-            try
+            foreach (var cover in _covers)
             {
-                cover.Close();
+                try
+                {
+                    cover.Close();
+                }
+                catch
+                {
+                    // Ignore if already closed
+                }
             }
-            catch
-            {
-                // Ignore if already closed
-            }
+            _covers.Clear();
         }
-        _covers.Clear();
+        finally
+        {
+            _allowClose = false;
+        }
     }
 
     public void Dispose()

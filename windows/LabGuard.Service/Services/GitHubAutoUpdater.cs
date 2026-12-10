@@ -23,6 +23,7 @@ public sealed class GitHubAutoUpdater
     private readonly ILogger<GitHubAutoUpdater> _logger;
     private readonly LabGuardConfig _config;
     private readonly HttpClient _http;
+    private readonly HttpClient _noRedirectHttp;
     private readonly object _lock = new();
     private ActiveUpdateState? _currentUpdate;
     private bool _installerLaunched;
@@ -33,6 +34,10 @@ public sealed class GitHubAutoUpdater
         _config = config;
         _http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LabGuard-Updater", LabGuardConstants.AppVersion));
+
+        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        _noRedirectHttp = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+        _noRedirectHttp.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LabGuard-Updater", LabGuardConstants.AppVersion));
     }
 
     public ActiveUpdateState? GetCurrentUpdate()
@@ -64,45 +69,28 @@ public sealed class GitHubAutoUpdater
         }
 
         string repo = _config.GitHubRepo.Trim().Trim('/');
-        string apiUrl = $"https://api.github.com/repos/{repo}/releases/latest";
 
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
-            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-            using var resp = await _http.SendAsync(req, ct);
-
-            if (!resp.IsSuccessStatusCode)
-            {
-                // If an update was already flagged as required, keep blocking until reachable
-                lock (_lock)
-                {
-                    if (_currentUpdate is not null)
-                    {
-                        _currentUpdate.Status = "failed";
-                        _currentUpdate.Error = $"GitHub returned HTTP {(int)resp.StatusCode}. Retrying...";
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-            string json = await resp.Content.ReadAsStringAsync(ct);
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            string? tagName = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() : null;
+            var (tagName, zipUrl) = await ResolveLatestReleaseAsync(repo, ct);
             if (!GitHubUpdateEvaluator.IsUpdateAvailable(LabGuardConstants.AppVersion, tagName))
             {
                 lock (_lock) { _currentUpdate = null; }
                 return false;
             }
 
-            string? zipUrl = GitHubUpdateEvaluator.SelectZipAssetUrl(root);
             if (string.IsNullOrEmpty(zipUrl))
             {
-                SetState(tagName!, "failed", $"Update {tagName} found, waiting for LabGuard-PC.zip asset...", "Release asset LabGuard-PC.zip missing.");
-                return true;
+                return false;
+            }
+
+            // Confirm the release ZIP actually finished uploading before locking the PC into update mode
+            using var headReq = new HttpRequestMessage(HttpMethod.Head, zipUrl);
+            using var headResp = await _http.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!headResp.IsSuccessStatusCode)
+            {
+                _logger.LogInformation("Release {Tag} asset {Url} not ready yet (HTTP {Code}).", tagName, zipUrl, (int)headResp.StatusCode);
+                return false;
             }
 
             SetState(tagName!, "downloading", $"Mandatory update {tagName} available. Downloading...", null);
@@ -142,6 +130,43 @@ public sealed class GitHubAutoUpdater
             }
             return false;
         }
+    }
+
+    private async Task<(string? TagName, string? ZipUrl)> ResolveLatestReleaseAsync(string repo, CancellationToken ct)
+    {
+        // Primary: non-API redirect on github.com/<repo>/releases/latest avoids GitHub's 60 req/hr per-IP limit
+        try
+        {
+            string latestWebUrl = $"https://github.com/{repo}/releases/latest";
+            using var headReq = new HttpRequestMessage(HttpMethod.Head, latestWebUrl);
+            using var headResp = await _noRedirectHttp.SendAsync(headReq, ct);
+            string? location = headResp.Headers.Location?.ToString();
+            string? tag = GitHubUpdateEvaluator.ExtractTagFromReleaseUrl(location);
+            if (!string.IsNullOrEmpty(tag))
+            {
+                return (tag, GitHubUpdateEvaluator.BuildDirectAssetDownloadUrl(repo, tag));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Web release redirect check failed, falling back to GitHub API.");
+        }
+
+        string apiUrl = $"https://api.github.com/repos/{repo}/releases/latest";
+        using var apiReq = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+        apiReq.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        using var apiResp = await _http.SendAsync(apiReq, ct);
+        if (!apiResp.IsSuccessStatusCode)
+        {
+            return (null, null);
+        }
+
+        string json = await apiResp.Content.ReadAsStringAsync(ct);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        string? apiTag = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() : null;
+        string? apiZip = GitHubUpdateEvaluator.SelectZipAssetUrl(root);
+        return (apiTag, apiZip);
     }
 
     private void SetState(string targetVersion, string status, string message, string? error)

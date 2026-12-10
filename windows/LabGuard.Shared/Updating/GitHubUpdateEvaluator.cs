@@ -58,4 +58,28 @@ public static class GitHubUpdateEvaluator
 
         return fallbackZipUrl;
     }
+
+    public static string? ExtractTagFromReleaseUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+
+        int idx = url.IndexOf("/releases/tag/", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return null;
+
+        string tail = url[(idx + "/releases/tag/".Length)..].Trim();
+        int qIdx = tail.IndexOfAny(['?', '#', '/']);
+        if (qIdx >= 0) tail = tail[..qIdx];
+        return string.IsNullOrWhiteSpace(tail) ? null : Uri.UnescapeDataString(tail);
+    }
+
+    public static string BuildDirectAssetDownloadUrl(
+        string repo,
+        string tagName,
+        string assetName = "LabGuard-PC.zip")
+    {
+        string cleanRepo = repo.Trim().Trim('/');
+        string cleanTag = Uri.EscapeDataString(tagName.Trim());
+        string cleanAsset = Uri.EscapeDataString(assetName.Trim());
+        return $"https://github.com/{cleanRepo}/releases/download/{cleanTag}/{cleanAsset}";
+    }
 }

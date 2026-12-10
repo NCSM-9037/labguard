@@ -33,4 +33,18 @@ public class GitHubUpdateEvaluatorTests
         string? url = GitHubUpdateEvaluator.SelectZipAssetUrl(doc.RootElement);
         Assert.Equal("https://github.com/org/repo/releases/download/v1.0.2/LabGuard-PC.zip", url);
     }
+
+    [Fact]
+    public void ExtractsTagFromReleaseRedirectAndBuildsDirectAssetUrl()
+    {
+        string? tag = GitHubUpdateEvaluator.ExtractTagFromReleaseUrl(
+            "https://github.com/NCSM-9037/labguard/releases/tag/v1.0.3");
+        Assert.Equal("v1.0.3", tag);
+        Assert.Null(GitHubUpdateEvaluator.ExtractTagFromReleaseUrl("https://github.com/NCSM-9037/labguard/releases"));
+
+        string downloadUrl = GitHubUpdateEvaluator.BuildDirectAssetDownloadUrl("NCSM-9037/labguard", tag!);
+        Assert.Equal(
+            "https://github.com/NCSM-9037/labguard/releases/download/v1.0.3/LabGuard-PC.zip",
+            downloadUrl);
+    }
 }
