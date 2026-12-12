@@ -1,5 +1,6 @@
 import { KioskServiceError } from './kioskService';
 import type { ClosedSessionSuspensionInfo, LogoutReason } from './kioskTypes';
+import { cleanContentTitle, inferDomainFromWindowTitle } from './titleHistory';
 import type {
   ComputerLiveView,
   MonitoringRepository,
@@ -58,16 +59,40 @@ export async function recordSessionTelemetry(
     }
   }
 
+  const activeTitle =
+    cleanContentTitle(input.active_window_title) ??
+    (input.active_window_title?.trim().slice(0, 200) || null);
+  const resolvedActiveDomain =
+    normalizeDomain(input.active_domain) ?? inferDomainFromWindowTitle(input.active_window_title);
+
+  const recordedDomains = new Set<string>();
+  const recordedPairs = new Set<string>();
+
   for (const site of input.website_deltas) {
-    const domain = normalizeDomain(site.domain);
+    const cleanTitle =
+      cleanContentTitle(site.title) ?? (site.title?.trim().slice(0, 160) || null);
+    const domain = normalizeDomain(site.domain) ?? inferDomainFromWindowTitle(site.title);
     if (domain && site.seconds > 0) {
+      recordedDomains.add(domain);
+      if (cleanTitle) {
+        recordedPairs.add(`${domain}|${cleanTitle.toLowerCase()}`);
+      }
       await repo.incrementWebsiteUsage(
         active.id,
         domain,
-        site.title?.trim().slice(0, 160) || null,
+        cleanTitle,
         Math.min(site.seconds, 300),
         nowIso
       );
+    }
+  }
+
+  // Ensure the live active window title (including fullscreen YouTube where URL bar hides) is captured
+  if (resolvedActiveDomain && activeTitle) {
+    const pairKey = `${resolvedActiveDomain}|${activeTitle.toLowerCase()}`;
+    if (!recordedPairs.has(pairKey)) {
+      const addSeconds = recordedDomains.has(resolvedActiveDomain) ? 0 : 2;
+      await repo.incrementWebsiteUsage(active.id, resolvedActiveDomain, activeTitle, addSeconds, nowIso);
     }
   }
 
@@ -76,8 +101,8 @@ export async function recordSessionTelemetry(
     sessionId: active.id,
     status: 'online',
     activeApp: input.active_app?.trim().slice(0, 120) || null,
-    activeWindowTitle: input.active_window_title?.trim().slice(0, 200) || null,
-    activeDomain: normalizeDomain(input.active_domain),
+    activeWindowTitle: activeTitle,
+    activeDomain: resolvedActiveDomain,
     runningApps: Array.from(new Set(input.running_apps.map((a) => a.trim()).filter(Boolean))).slice(0, 40),
     lastActivityAt: input.last_activity_at || nowIso,
     heartbeatAt: nowIso,

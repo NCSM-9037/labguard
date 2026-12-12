@@ -48,7 +48,7 @@ public sealed class ActivitySampler : IDisposable
 
     private readonly PipeClient _pipe;
     private readonly Dictionary<string, int> _appDeltas = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (string? Title, int Seconds)> _webDeltas = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(string Domain, string Title), int> _webDeltas = new();
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
@@ -129,8 +129,8 @@ public sealed class ActivitySampler : IDisposable
                 }
                 if (!string.IsNullOrEmpty(fgDomain))
                 {
-                    var prev = _webDeltas.GetValueOrDefault(fgDomain);
-                    _webDeltas[fgDomain] = (fgTitle, prev.Seconds + 2);
+                    var key = (fgDomain.ToLowerInvariant(), fgTitle ?? string.Empty);
+                    _webDeltas[key] = _webDeltas.GetValueOrDefault(key) + 2;
                 }
 
                 sampleCount++;
@@ -197,7 +197,12 @@ public sealed class ActivitySampler : IDisposable
             RunningApps = runningApps,
             AppDeltas = _appDeltas.Select(kv => new AppDeltaDto { AppName = kv.Key, Seconds = kv.Value }).ToList(),
             WebsiteDeltas = _webDeltas
-                .Select(kv => new WebsiteDeltaDto { Domain = kv.Key, Title = kv.Value.Title, Seconds = kv.Value.Seconds })
+                .Select(kv => new WebsiteDeltaDto
+                {
+                    Domain = kv.Key.Domain,
+                    Title = string.IsNullOrWhiteSpace(kv.Key.Title) ? null : kv.Key.Title,
+                    Seconds = kv.Value,
+                })
                 .ToList(),
             LastActivityAt = DateTimeOffset.UtcNow.AddSeconds(-idleSeconds).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
         };
@@ -243,14 +248,15 @@ public sealed class ActivitySampler : IDisposable
                     if (!IgnoredProcesses.Contains(rawName))
                     {
                         fgApp = DomainNormalizer.ToFriendlyAppName(rawName);
-                        var sb = new StringBuilder(256);
+                        var sb = new StringBuilder(512);
                         _ = GetWindowText(hwnd, sb, sb.Capacity);
                         fgTitle = sb.ToString().Trim();
                         if (string.IsNullOrEmpty(fgTitle)) fgTitle = null;
 
                         if (BrowserUrlReader.IsSupportedBrowser(rawName))
                         {
-                            fgDomain = BrowserUrlReader.TryReadActiveDomain(hwnd, rawName);
+                            fgDomain = BrowserUrlReader.TryReadActiveDomain(hwnd, rawName)
+                                ?? InferDomainFromTitle(fgTitle);
                         }
                     }
                 }
@@ -285,6 +291,18 @@ public sealed class ActivitySampler : IDisposable
 
         int idleSec = GetIdleSeconds();
         return (fgApp, fgTitle, fgDomain, openApps.OrderBy(x => x).ToList(), idleSec);
+    }
+
+    private static string? InferDomainFromTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return null;
+        if (title.Contains(" - YouTube", StringComparison.OrdinalIgnoreCase)) return "youtube.com";
+        if (title.Contains(" - Vimeo", StringComparison.OrdinalIgnoreCase)) return "vimeo.com";
+        if (title.Contains(" - Udemy", StringComparison.OrdinalIgnoreCase)) return "udemy.com";
+        if (title.Contains(" - Coursera", StringComparison.OrdinalIgnoreCase)) return "coursera.org";
+        if (title.Contains(" - Twitch", StringComparison.OrdinalIgnoreCase)) return "twitch.tv";
+        if (title.Contains(" - Netflix", StringComparison.OrdinalIgnoreCase)) return "netflix.com";
+        return null;
     }
 
     private static int GetIdleSeconds()

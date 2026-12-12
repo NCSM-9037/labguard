@@ -1,4 +1,5 @@
 import { computeSessionDurationSeconds } from './sessionHistoryService';
+import { decodeTitleHistory } from './titleHistory';
 import type {
   IndividualStudentReport,
   LeaderboardStudentItem,
@@ -171,9 +172,10 @@ export async function buildStudentAnalyticsReport(
     let totalWebSec = 0;
     for (const w of webRows) {
       const prev = webTotals.get(w.domain);
+      const decodedTitle = decodeTitleHistory(w.last_title, w.total_seconds).latestTitle;
       webTotals.set(w.domain, {
         seconds: (prev?.seconds ?? 0) + w.total_seconds,
-        title: w.last_title ?? prev?.title ?? null,
+        title: decodedTitle ?? prev?.title ?? null,
       });
       totalWebSec += w.total_seconds;
     }

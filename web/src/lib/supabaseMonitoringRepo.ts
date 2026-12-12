@@ -1,5 +1,6 @@
 import { getSupabaseAdmin } from './supabaseAdmin';
 import { queryClosedSessionSuspensionInfo } from './supabaseKioskRepo';
+import { decodeTitleHistory, mergeWatchedTitle } from './titleHistory';
 import type { ClosedSessionSuspensionInfo, ComputerStatus, LogoutReason } from './kioskTypes';
 import type {
   AppUsageEntry,
@@ -69,7 +70,7 @@ export class SupabaseMonitoringRepository implements MonitoringRepository {
   ): Promise<void> {
     const { data: existing, error: selErr } = await this.db
       .from('session_website_usage')
-      .select('id, total_seconds')
+      .select('id, total_seconds, last_title')
       .eq('session_id', sessionId)
       .eq('domain', domain)
       .maybeSingle();
@@ -77,20 +78,27 @@ export class SupabaseMonitoringRepository implements MonitoringRepository {
     if (selErr) throw new Error(selErr.message);
 
     if (existing) {
+      const mergedLastTitle = mergeWatchedTitle(
+        existing.last_title as string | null,
+        lastTitle,
+        addSeconds,
+        nowIso
+      );
       const { error } = await this.db
         .from('session_website_usage')
         .update({
           total_seconds: (existing.total_seconds as number) + addSeconds,
-          last_title: lastTitle,
+          last_title: mergedLastTitle,
           last_visited_at: nowIso,
         })
         .eq('id', existing.id);
       if (error) throw new Error(error.message);
     } else {
+      const mergedLastTitle = mergeWatchedTitle(null, lastTitle, addSeconds, nowIso);
       const { error } = await this.db.from('session_website_usage').insert({
         session_id: sessionId,
         domain,
-        last_title: lastTitle,
+        last_title: mergedLastTitle,
         total_seconds: addSeconds,
         last_visited_at: nowIso,
       });
@@ -221,12 +229,20 @@ export class SupabaseMonitoringRepository implements MonitoringRepository {
 
     for (const row of webRes.data ?? []) {
       const sid = row.session_id as string;
+      const totalSeconds = row.total_seconds as number;
+      const lastVisitedAt = row.last_visited_at as string;
+      const decoded = decodeTitleHistory(
+        row.last_title as string | null,
+        totalSeconds,
+        lastVisitedAt
+      );
       const list = websitesBySession.get(sid) ?? [];
       list.push({
         domain: row.domain as string,
-        last_title: (row.last_title as string | null) ?? null,
-        total_seconds: row.total_seconds as number,
-        last_visited_at: row.last_visited_at as string,
+        last_title: decoded.latestTitle,
+        watched_titles: decoded.watchedTitles,
+        total_seconds: totalSeconds,
+        last_visited_at: lastVisitedAt,
       });
       websitesBySession.set(sid, list);
     }

@@ -311,4 +311,53 @@ describe('Feature 4: Live Computer Monitoring', () => {
     expect(res.suspension?.student_name).toBe('Ameen');
     expect(res.suspension?.suspension_reason).toBe('Misuse during lab session');
   });
+
+  it('captures live cleaned video title and infers youtube.com even when active_domain is null in fullscreen', async () => {
+    const repo = new InMemoryMonitoringRepo();
+    const t0 = new Date('2026-12-12T10:00:00Z');
+    repo.computers.push({
+      id: 'pc-5',
+      pc_name: 'PC-05',
+      status: 'online',
+      last_heartbeat_at: t0.toISOString(),
+      last_activity_at: t0.toISOString(),
+      active_app: null,
+      active_window_title: null,
+      active_domain: null,
+      running_apps: [],
+    });
+    repo.sessions.push({
+      id: 'sess-yt',
+      student_id: 'stu-1',
+      computer_id: 'pc-5',
+      student_name: 'Riya',
+      roll_no: '12',
+      batch_name: 'B19',
+      login_time: t0.toISOString(),
+      status: 'active',
+    });
+
+    await recordSessionTelemetry(
+      repo,
+      'pc-5',
+      {
+        session_id: 'sess-yt',
+        active_app: 'Google Chrome',
+        active_window_title: 'Node.js Crash Course - YouTube - Google Chrome',
+        active_domain: null,
+        running_apps: ['Google Chrome'],
+        app_deltas: [{ app_name: 'Google Chrome', seconds: 10 }],
+        website_deltas: [],
+        last_activity_at: t0.toISOString(),
+      },
+      t0
+    );
+
+    expect(repo.computers[0].active_window_title).toBe('Node.js Crash Course - YouTube');
+    expect(repo.computers[0].active_domain).toBe('youtube.com');
+    const webRows = repo.webUsage.get('sess-yt') ?? [];
+    expect(webRows).toHaveLength(1);
+    expect(webRows[0].domain).toBe('youtube.com');
+    expect(webRows[0].last_title).toBe('Node.js Crash Course - YouTube');
+  });
 });

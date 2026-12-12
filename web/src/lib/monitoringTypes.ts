@@ -1,4 +1,7 @@
 import type { ClosedSessionSuspensionInfo, ComputerStatus, LogoutReason } from './kioskTypes';
+import type { WatchedTitleEntry } from './titleHistory';
+
+export type { WatchedTitleEntry };
 
 export interface TelemetryDeltaInput {
   session_id: string;
@@ -20,6 +23,7 @@ export interface AppUsageEntry {
 export interface WebsiteUsageEntry {
   domain: string;
   last_title: string | null;
+  watched_titles?: WatchedTitleEntry[];
   total_seconds: number;
   last_visited_at: string;
 }

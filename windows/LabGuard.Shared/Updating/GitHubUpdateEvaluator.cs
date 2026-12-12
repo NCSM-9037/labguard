@@ -215,15 +215,19 @@ public static class GitHubUpdateEvaluator
                 if (Test-Path $dest) {
                   $destItem = Get-Item $dest
                   if ($destItem.Length -eq $src.Length) {
-                    $s1 = [System.IO.File]::OpenRead($src.FullName)
-                    $s2 = [System.IO.File]::OpenRead($dest)
+                    $s1 = $null
+                    $s2 = $null
                     try {
+                      $s1 = [System.IO.File]::OpenRead($src.FullName)
+                      $s2 = [System.IO.File]::OpenRead($dest)
                       $h1 = [System.BitConverter]::ToString($sha.ComputeHash($s1))
                       $h2 = [System.BitConverter]::ToString($sha.ComputeHash($s2))
                       if ($h1 -eq $h2) { $needsCopy = $false }
+                    } catch {
+                      $needsCopy = $true
                     } finally {
-                      $s1.Dispose()
-                      $s2.Dispose()
+                      if ($s1) { $s1.Dispose() }
+                      if ($s2) { $s2.Dispose() }
                     }
                   }
                 }
@@ -248,6 +252,7 @@ public static class GitHubUpdateEvaluator
                 sc.exe start LabGuardService | Out-Null
               } else {
                 Start-Process -FilePath "$installDir\LabGuard.Service.exe" -WorkingDirectory $installDir -WindowStyle Hidden
+                Start-Sleep -Milliseconds 900
                 $kioskExe = "$installDir\LabGuard.Kiosk.exe"
                 if (Test-Path $kioskExe) {
                   Start-Process -FilePath $kioskExe -WorkingDirectory $installDir

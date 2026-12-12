@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Eye, X } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import type { SessionHistoryDetail, SessionHistoryItem } from '@/lib/sessionHistoryTypes';
+import { buildWatchedContentFeed } from '@/lib/titleHistory';
 
 const REASON_BADGES: Record<string, { bg: string; label: string }> = {
   normal: { bg: '#2DD4BF', label: 'NORMAL LOGOUT' },
@@ -416,9 +417,25 @@ export default function SessionHistoryPage() {
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {detail.website_usage.map((w) => (
-                      <div key={w.domain} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-                        <span style={{ fontWeight: 700 }}>{w.domain}</span>
-                        <span className="font-mono-label" style={{ fontWeight: 900 }}>
+                      <div key={w.domain} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 13 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 700 }}>{w.domain}</div>
+                          {w.last_title && (
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: '#475569',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={w.last_title}
+                            >
+                              {w.last_title}
+                            </div>
+                          )}
+                        </div>
+                        <span className="font-mono-label" style={{ fontWeight: 900, flexShrink: 0 }}>
                           {formatDuration(w.total_seconds)}
                         </span>
                       </div>
@@ -427,6 +444,55 @@ export default function SessionHistoryPage() {
                 )}
               </div>
             </div>
+
+            {(() => {
+              const watchedFeed = buildWatchedContentFeed(detail.website_usage);
+
+              return (
+                <div style={{ marginTop: 16, border: '2px solid #111827', padding: 14, background: '#F8FAFC' }}>
+                  <div className="font-mono-label" style={{ fontSize: 11, fontWeight: 900, marginBottom: 10 }}>
+                    CONTENT &amp; VIDEOS WATCHED ({watchedFeed.length})
+                  </div>
+                  {watchedFeed.length === 0 ? (
+                    <div className="font-mono-label" style={{ fontSize: 12, color: '#64748B' }}>
+                      No watched content or video titles recorded
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {watchedFeed.map((entry, idx) => (
+                        <div
+                          key={`${entry.domain}-${entry.title}-${idx}`}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            padding: '8px 10px',
+                            border: '2px solid #111827',
+                            background: '#FFFFFF',
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontSize: 13, fontWeight: 800, wordBreak: 'break-word' }}>
+                              {entry.title}
+                            </div>
+                            <div className="font-mono-label" style={{ fontSize: 10, color: '#475569', marginTop: 2 }}>
+                              {entry.domain}
+                              {entry.last_seen_at
+                                ? ` • ${new Date(entry.last_seen_at).toLocaleTimeString()}`
+                                : ''}
+                            </div>
+                          </div>
+                          <span className="font-mono-label" style={{ fontSize: 12, fontWeight: 900, flexShrink: 0 }}>
+                            {formatDuration(entry.seconds)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

@@ -2,6 +2,7 @@ import { getSupabaseAdmin } from './supabaseAdmin';
 import type { LogoutReason } from './kioskTypes';
 import type { AppUsageEntry, WebsiteUsageEntry } from './monitoringTypes';
 import { computeSessionDurationSeconds } from './sessionHistoryService';
+import { decodeTitleHistory } from './titleHistory';
 import type {
   SessionHistoryDetail,
   SessionHistoryFilters,
@@ -94,10 +95,27 @@ export class SupabaseSessionHistoryRepository implements SessionHistoryRepositor
     if (sessRes.error) throw new Error(sessRes.error.message);
     if (!sessRes.data) return null;
 
+    const websiteUsage: WebsiteUsageEntry[] = (webRes.data ?? []).map((row: Record<string, unknown>) => {
+      const totalSeconds = row.total_seconds as number;
+      const lastVisitedAt = row.last_visited_at as string;
+      const decoded = decodeTitleHistory(
+        (row.last_title as string | null) ?? null,
+        totalSeconds,
+        lastVisitedAt
+      );
+      return {
+        domain: row.domain as string,
+        last_title: decoded.latestTitle,
+        watched_titles: decoded.watchedTitles,
+        total_seconds: totalSeconds,
+        last_visited_at: lastVisitedAt,
+      };
+    });
+
     return {
       session: this.mapRow(sessRes.data as Record<string, unknown>, new Date()),
       app_usage: (appsRes.data ?? []) as AppUsageEntry[],
-      website_usage: (webRes.data ?? []) as WebsiteUsageEntry[],
+      website_usage: websiteUsage,
     };
   }
 

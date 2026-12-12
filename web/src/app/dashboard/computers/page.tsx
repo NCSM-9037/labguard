@@ -2,9 +2,10 @@
 
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
-import { AppWindow, Camera, Clock, Eye, Globe, Lock, Monitor, X } from 'lucide-react';
+import { AppWindow, Camera, Clock, Eye, Globe, Lock, Monitor, PlayCircle, X } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import type { ComputerLiveView } from '@/lib/monitoringTypes';
+import { buildWatchedContentFeed, cleanContentTitle } from '@/lib/titleHistory';
 
 const STATUS_BADGE: Record<string, { bg: string; label: string }> = {
   online: { bg: '#2DD4BF', label: 'ONLINE' },
@@ -281,6 +282,18 @@ export default function ComputersMonitoringPage() {
                         Site: <strong>{pc.active_domain || 'None active'}</strong>
                       </span>
                     </div>
+                    {pc.active_window_title && (
+                      <div
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}
+                        title={pc.active_window_title}
+                      >
+                        <PlayCircle size={14} style={{ flexShrink: 0 }} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          Content:{' '}
+                          <strong>{cleanContentTitle(pc.active_window_title) ?? pc.active_window_title}</strong>
+                        </span>
+                      </div>
+                    )}
                     <div className="font-mono-label" style={{ fontSize: 11, color: '#475569' }}>
                       Running ({pc.running_apps.length}):{' '}
                       {pc.running_apps.slice(0, 4).join(', ') || 'None'}
@@ -393,6 +406,33 @@ export default function ComputersMonitoringPage() {
               </button>
             </div>
 
+            <div
+              style={{
+                marginBottom: 16,
+                border: '2px solid #111827',
+                padding: 12,
+                background: inspectedPc.active_window_title ? '#FEF9C3' : '#F8FAFC',
+              }}
+            >
+              <div
+                className="font-mono-label"
+                style={{ fontSize: 11, fontWeight: 900, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}
+              >
+                <PlayCircle size={14} />
+                CURRENTLY WATCHING / ACTIVE CONTENT
+              </div>
+              <div style={{ fontSize: 14, fontWeight: 900, wordBreak: 'break-word' }}>
+                {cleanContentTitle(inspectedPc.active_window_title) ||
+                  inspectedPc.active_app ||
+                  'Desktop / Idle'}
+              </div>
+              {(inspectedPc.active_app || inspectedPc.active_domain) && (
+                <div className="font-mono-label" style={{ fontSize: 11, color: '#475569', marginTop: 4 }}>
+                  App: {inspectedPc.active_app || 'None'} &bull; Site: {inspectedPc.active_domain || 'None'}
+                </div>
+              )}
+            </div>
+
             <div style={{ marginBottom: 18 }}>
               <div className="font-mono-label" style={{ fontSize: 11, fontWeight: 900, marginBottom: 8 }}>
                 CURRENTLY RUNNING APPLICATIONS ({inspectedPc.running_apps.length})
@@ -458,9 +498,25 @@ export default function ComputersMonitoringPage() {
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {inspectedPc.active_session.website_usage.map((site) => (
-                      <div key={site.domain} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-                        <span style={{ fontWeight: 700 }}>{site.domain}</span>
-                        <span className="font-mono-label" style={{ fontWeight: 900 }}>
+                      <div key={site.domain} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 13 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 700 }}>{site.domain}</div>
+                          {site.last_title && (
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: '#475569',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={site.last_title}
+                            >
+                              {site.last_title}
+                            </div>
+                          )}
+                        </div>
+                        <span className="font-mono-label" style={{ fontWeight: 900, flexShrink: 0 }}>
                           {formatDurationSec(site.total_seconds)}
                         </span>
                       </div>
@@ -469,6 +525,77 @@ export default function ComputersMonitoringPage() {
                 )}
               </div>
             </div>
+
+            {/* Watched Video & Content History */}
+            {(() => {
+              const liveCleanTitle = cleanContentTitle(inspectedPc.active_window_title)?.toLowerCase() ?? null;
+              const watchedFeed = buildWatchedContentFeed(inspectedPc.active_session.website_usage);
+
+              return (
+                <div style={{ marginTop: 16, border: '2px solid #111827', padding: 14, background: '#F8FAFC' }}>
+                  <div className="font-mono-label" style={{ fontSize: 11, fontWeight: 900, marginBottom: 10 }}>
+                    CONTENT &amp; VIDEOS WATCHED ({watchedFeed.length})
+                  </div>
+                  {watchedFeed.length === 0 ? (
+                    <div className="font-mono-label" style={{ fontSize: 12, color: '#64748B' }}>
+                      No watched video or page titles recorded yet
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {watchedFeed.map((entry, idx) => {
+                        const isLiveNow =
+                          Boolean(liveCleanTitle) && entry.title.toLowerCase() === liveCleanTitle;
+                        return (
+                          <div
+                            key={`${entry.domain}-${entry.title}-${idx}`}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '8px 10px',
+                              border: '2px solid #111827',
+                              background: isLiveNow ? '#FEF9C3' : '#FFFFFF',
+                            }}
+                          >
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ fontSize: 13, fontWeight: 800, wordBreak: 'break-word' }}>
+                                {entry.title}
+                              </div>
+                              <div className="font-mono-label" style={{ fontSize: 10, color: '#475569', marginTop: 2 }}>
+                                {entry.domain}
+                                {entry.last_seen_at
+                                  ? ` • ${new Date(entry.last_seen_at).toLocaleTimeString()}`
+                                  : ''}
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                              {isLiveNow && (
+                                <span
+                                  className="font-mono-label"
+                                  style={{
+                                    background: '#2DD4BF',
+                                    border: '1.5px solid #111827',
+                                    padding: '2px 6px',
+                                    fontSize: 10,
+                                    fontWeight: 900,
+                                  }}
+                                >
+                                  WATCHING
+                                </span>
+                              )}
+                              <span className="font-mono-label" style={{ fontSize: 12, fontWeight: 900 }}>
+                                {formatDurationSec(entry.seconds)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
