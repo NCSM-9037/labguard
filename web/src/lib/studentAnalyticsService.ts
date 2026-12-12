@@ -1,5 +1,5 @@
 import { computeSessionDurationSeconds } from './sessionHistoryService';
-import { decodeTitleHistory } from './titleHistory';
+import { decodeTitleHistory, type WatchedContentFeedItem } from './titleHistory';
 import type {
   IndividualStudentReport,
   LeaderboardStudentItem,
@@ -108,13 +108,17 @@ export async function buildStudentAnalyticsReport(
     const studentSessions = sessions.filter((s) => s.student_id === targetStudent.id);
     const sessionIds = studentSessions.map((s) => s.id);
 
-    const [appRows, webRows] =
+    const [appRows, webRows, liveWatching] = await Promise.all([
       sessionIds.length > 0
-        ? await Promise.all([
-            repo.listAppUsageForSessions(sessionIds),
-            repo.listWebsiteUsageForSessions(sessionIds),
-          ])
-        : [[], []];
+        ? repo.listAppUsageForSessions(sessionIds)
+        : Promise.resolve([]),
+      sessionIds.length > 0
+        ? repo.listWebsiteUsageForSessions(sessionIds)
+        : Promise.resolve([]),
+      repo.findStudentLiveWatching
+        ? repo.findStudentLiveWatching(targetStudent.id)
+        : Promise.resolve(null),
+    ]);
 
     let totalSeconds = 0;
     let abnormalCount = 0;
@@ -168,16 +172,38 @@ export async function buildStudentAnalyticsReport(
       }))
       .sort((a, b) => b.total_seconds - a.total_seconds);
 
+    const sessionLoginMap = new Map(studentSessions.map((s) => [s.id, s.last_seen_at || s.login_time]));
     const webTotals = new Map<string, { seconds: number; title: string | null }>();
+    const contentTotals = new Map<string, WatchedContentFeedItem>();
     let totalWebSec = 0;
+
     for (const w of webRows) {
       const prev = webTotals.get(w.domain);
-      const decodedTitle = decodeTitleHistory(w.last_title, w.total_seconds).latestTitle;
+      const fallbackTs = w.last_visited_at ?? sessionLoginMap.get(w.session_id) ?? '';
+      const decoded = decodeTitleHistory(w.last_title, w.total_seconds, fallbackTs);
       webTotals.set(w.domain, {
         seconds: (prev?.seconds ?? 0) + w.total_seconds,
-        title: decodedTitle ?? prev?.title ?? null,
+        title: decoded.latestTitle ?? prev?.title ?? null,
       });
       totalWebSec += w.total_seconds;
+
+      for (const entry of decoded.watchedTitles) {
+        const key = `${w.domain}|${entry.title.toLowerCase()}`;
+        const existing = contentTotals.get(key);
+        if (existing) {
+          existing.seconds += entry.seconds;
+          if (entry.last_seen_at > existing.last_seen_at) {
+            existing.last_seen_at = entry.last_seen_at;
+          }
+        } else {
+          contentTotals.set(key, {
+            domain: w.domain,
+            title: entry.title,
+            seconds: entry.seconds,
+            last_seen_at: entry.last_seen_at,
+          });
+        }
+      }
     }
 
     const websites = Array.from(webTotals.entries())
@@ -188,6 +214,10 @@ export async function buildStudentAnalyticsReport(
         share_percent: totalWebSec > 0 ? Math.round((info.seconds / totalWebSec) * 100) : 0,
       }))
       .sort((a, b) => b.total_seconds - a.total_seconds);
+
+    const watched_content = Array.from(contentTotals.values()).sort((a, b) =>
+      b.last_seen_at.localeCompare(a.last_seen_at)
+    );
 
     individual = {
       student: targetStudent,
@@ -204,6 +234,8 @@ export async function buildStudentAnalyticsReport(
       },
       apps,
       websites,
+      watched_content,
+      live_watching: liveWatching,
       daily_minutes: Array.from(dailyMap.entries())
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([date, info]) => ({

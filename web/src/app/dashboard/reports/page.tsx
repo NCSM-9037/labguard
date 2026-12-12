@@ -2,13 +2,14 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
-import { AppWindow, ArrowLeft, BarChart3, Clock, Globe, User } from 'lucide-react';
+import { AppWindow, ArrowLeft, BarChart3, Clock, Globe, PlayCircle, User } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import type {
   AnalyticsStudentSummary,
   IndividualStudentReport,
   LeaderboardStudentItem,
 } from '@/lib/studentAnalyticsTypes';
+import { cleanContentTitle } from '@/lib/titleHistory';
 
 function formatDuration(totalSec: number): string {
   const s = Math.max(0, Math.floor(totalSec));
@@ -43,8 +44,10 @@ function StudentReportsInner() {
   const [pendingCount, setPendingCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
-  const loadReports = useCallback(async () => {
-    setLoading(true);
+  const loadReports = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const qs = new URLSearchParams({ from, to });
       if (batchId) qs.set('batch_id', batchId);
@@ -72,12 +75,18 @@ function StudentReportsInner() {
         setPendingCount(ov.pending_permissions ?? 0);
       }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [batchId, from, router, studentId, to]);
 
   useEffect(() => {
-    loadReports();
+    loadReports(false);
+    const poll = setInterval(() => {
+      loadReports(true);
+    }, 5000);
+    return () => clearInterval(poll);
   }, [loadReports]);
 
   const applyPreset = (daysBack: number) => {
@@ -252,6 +261,49 @@ function StudentReportsInner() {
             </button>
           </div>
 
+          {individual.live_watching && (
+            <div
+              className="neo-box"
+              style={{
+                padding: 14,
+                background: '#A7F3D0',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 10,
+              }}
+            >
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="font-mono-label" style={{ fontSize: 11, fontWeight: 900, display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                  <PlayCircle size={15} />
+                  CURRENTLY WATCHING LIVE ON {individual.live_watching.pc_name}
+                </div>
+                <div style={{ fontSize: 15, fontWeight: 900, wordBreak: 'break-word' }}>
+                  {cleanContentTitle(individual.live_watching.active_window_title) ||
+                    individual.live_watching.active_app ||
+                    'Desktop / Idle'}
+                </div>
+                <div className="font-mono-label" style={{ fontSize: 11, color: '#065F46', marginTop: 3 }}>
+                  App: {individual.live_watching.active_app || 'None'} · Site:{' '}
+                  {individual.live_watching.active_domain || 'None'}
+                </div>
+              </div>
+              <span
+                className="font-mono-label"
+                style={{
+                  background: '#FFFFFF',
+                  border: '2px solid #111827',
+                  padding: '4px 9px',
+                  fontSize: 10,
+                  fontWeight: 900,
+                }}
+              >
+                LIVE (5s)
+              </span>
+            </div>
+          )}
+
           {/* 4 KPI Cards */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
             {[
@@ -349,6 +401,21 @@ function StudentReportsInner() {
                         <span>{w.domain}</span>
                         <span className="font-mono-label">{formatDuration(w.total_seconds)} ({w.share_percent}%)</span>
                       </div>
+                      {w.last_title && (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: '#475569',
+                            marginBottom: 4,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={w.last_title}
+                        >
+                          {w.last_title}
+                        </div>
+                      )}
                       <div style={{ height: 10, background: '#F3F4F6', border: '1.5px solid #111827' }}>
                         <div style={{ height: '100%', width: `${w.share_percent}%`, background: '#93C5FD' }} />
                       </div>
@@ -357,6 +424,86 @@ function StudentReportsInner() {
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Content & Videos Watched (Live Updating) */}
+          <div className="neo-box" style={{ padding: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <PlayCircle size={16} />
+                <h3 style={{ margin: 0, fontSize: 14, fontWeight: 900 }}>
+                  CONTENT &amp; VIDEOS WATCHED ({individual.watched_content.length})
+                </h3>
+              </div>
+              <span
+                className="font-mono-label"
+                style={{
+                  background: '#FEF9C3',
+                  border: '1.5px solid #111827',
+                  padding: '2px 8px',
+                  fontSize: 10,
+                  fontWeight: 900,
+                }}
+              >
+                LIVE AUTO-REFRESH (5s)
+              </span>
+            </div>
+
+            {individual.watched_content.length === 0 ? (
+              <div style={{ fontSize: 12, color: '#6B7280' }}>
+                No watched video or content titles recorded in this date range.
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gap: 8 }}>
+                {individual.watched_content.map((entry, idx) => {
+                  const liveClean = cleanContentTitle(individual.live_watching?.active_window_title)?.toLowerCase() ?? null;
+                  const isLiveNow = Boolean(liveClean) && entry.title.toLowerCase() === liveClean;
+                  return (
+                    <div
+                      key={`${entry.domain}-${entry.title}-${idx}`}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: '8px 10px',
+                        border: '2px solid #111827',
+                        background: isLiveNow ? '#FEF9C3' : '#F8FAFC',
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 13, fontWeight: 800, wordBreak: 'break-word' }}>
+                          {entry.title}
+                        </div>
+                        <div className="font-mono-label" style={{ fontSize: 10, color: '#475569', marginTop: 2 }}>
+                          {entry.domain}
+                          {entry.last_seen_at ? ` · ${new Date(entry.last_seen_at).toLocaleString()}` : ''}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        {isLiveNow && (
+                          <span
+                            className="font-mono-label"
+                            style={{
+                              background: '#2DD4BF',
+                              border: '1.5px solid #111827',
+                              padding: '2px 6px',
+                              fontSize: 10,
+                              fontWeight: 900,
+                            }}
+                          >
+                            WATCHING
+                          </span>
+                        )}
+                        <span className="font-mono-label" style={{ fontSize: 12, fontWeight: 900 }}>
+                          {formatDuration(entry.seconds)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Student Recent Sessions */}

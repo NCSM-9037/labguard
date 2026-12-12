@@ -6,6 +6,7 @@ import type {
   AnalyticsStudentSummary,
   AnalyticsWebsiteRow,
   StudentAnalyticsRepository,
+  StudentLiveWatchingInfo,
 } from './studentAnalyticsTypes';
 
 export class SupabaseStudentAnalyticsRepository implements StudentAnalyticsRepository {
@@ -98,10 +99,40 @@ export class SupabaseStudentAnalyticsRepository implements StudentAnalyticsRepos
     if (sessionIds.length === 0) return [];
     const { data, error } = await this.db
       .from('session_website_usage')
-      .select('session_id, domain, last_title, total_seconds')
+      .select('session_id, domain, last_title, total_seconds, last_visited_at')
       .in('session_id', sessionIds);
 
     if (error) throw new Error(error.message);
     return (data ?? []) as AnalyticsWebsiteRow[];
+  }
+
+  async findStudentLiveWatching(studentId: string): Promise<StudentLiveWatchingInfo | null> {
+    const { data: activeSess, error: sessErr } = await this.db
+      .from('sessions')
+      .select('id, computer_id')
+      .eq('student_id', studentId)
+      .eq('status', 'active')
+      .order('login_time', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (sessErr) throw new Error(sessErr.message);
+    if (!activeSess) return null;
+
+    const { data: comp, error: compErr } = await this.db
+      .from('computers')
+      .select('pc_name, active_app, active_window_title, active_domain')
+      .eq('id', activeSess.computer_id as string)
+      .maybeSingle();
+
+    if (compErr) throw new Error(compErr.message);
+    if (!comp) return null;
+
+    return {
+      pc_name: (comp.pc_name as string) ?? 'LAB-PC',
+      active_app: (comp.active_app as string | null) ?? null,
+      active_window_title: (comp.active_window_title as string | null) ?? null,
+      active_domain: (comp.active_domain as string | null) ?? null,
+    };
   }
 }

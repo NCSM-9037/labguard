@@ -67,10 +67,20 @@ class FakeAnalyticsRepo implements StudentAnalyticsRepository {
   async listWebsiteUsageForSessions(sessionIds: string[]) {
     return this.websites.filter((w) => sessionIds.includes(w.session_id));
   }
+
+  async findStudentLiveWatching(studentId: string) {
+    if (studentId !== 'stu-1') return null;
+    return {
+      pc_name: 'LAB-PC-02',
+      active_app: 'Google Chrome',
+      active_window_title: 'TypeScript Tutorial - YouTube - Google Chrome',
+      active_domain: 'youtube.com',
+    };
+  }
 }
 
 describe('studentAnalyticsService', () => {
-  it('aggregates leaderboard and individual student app/website totals accurately', async () => {
+  it('aggregates leaderboard, individual student totals, watched content, and live watching accurately', async () => {
     const repo = new FakeAnalyticsRepo();
     const report = await buildStudentAnalyticsReport(repo, {
       from: '2026-12-07',
@@ -88,6 +98,11 @@ describe('studentAnalyticsService', () => {
     expect(ind.kpis.top_app).toBe('VS Code');
     expect(ind.kpis.top_website).toBe('developer.mozilla.org');
     expect(ind.apps[0]).toEqual({ app_name: 'VS Code', total_seconds: 3600, share_percent: 86 });
+    expect(ind.live_watching?.pc_name).toBe('LAB-PC-02');
+    expect(ind.watched_content.map((c) => c.domain)).toEqual([
+      'developer.mozilla.org',
+      'github.com',
+    ]);
     expect(ind.daily_minutes).toEqual([
       { date: '2026-12-07', minutes: 60, session_count: 1 },
       { date: '2026-12-08', minutes: 30, session_count: 1 },
