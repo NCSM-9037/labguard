@@ -3,7 +3,6 @@
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { Eye, EyeOff, Lock } from 'lucide-react';
-import { DollMascot } from '@/components/DollMascot';
 
 export default function AdminLoginPage() {
   const router = useRouter();
@@ -45,10 +44,7 @@ export default function AdminLoginPage() {
         padding: 20,
       }}
     >
-      <DollMascot mode="login" />
-
       <div
-        data-doll-anchor="login-card"
         style={{
           width: '100%',
           maxWidth: 380,

@@ -19,12 +19,8 @@ import {
   Search,
   ShieldCheck,
   Users,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
-import { dollAudio } from '@/lib/dollAudio';
-import { DollMascot } from './DollMascot';
 
 interface AdminShellProps {
   title: string;
@@ -74,7 +70,6 @@ export function AdminShell({
   const pathname = usePathname();
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [muted, setMuted] = useState(() => dollAudio.isMuted());
   const [showPwModal, setShowPwModal] = useState(false);
   const [currPw, setCurrPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -82,13 +77,6 @@ export function AdminShell({
   const [pwBusy, setPwBusy] = useState(false);
   const [pwMsg, setPwMsg] = useState<string | null>(null);
   const [pwErr, setPwErr] = useState<string | null>(null);
-
-  const toggleSound = () => {
-    dollAudio.unlock();
-    const next = !muted;
-    dollAudio.setMuted(next);
-    setMuted(next);
-  };
 
   const handleLogout = async () => {
     await fetch('/api/admin/auth/logout', { method: 'POST' });
@@ -252,11 +240,8 @@ export function AdminShell({
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', background: '#F8FAFC' }}>
-      <DollMascot mode="dashboard" />
-
       {/* Desktop Sidebar */}
       <aside
-        data-doll-anchor="sidebar"
         className="desktop-sidebar"
         style={{
           width: 248,
@@ -299,7 +284,7 @@ export function AdminShell({
 
       {/* Main Content */}
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        <header data-doll-anchor="header" className="admin-header">
+        <header className="admin-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             <button
               type="button"
@@ -349,25 +334,6 @@ export function AdminShell({
                 />
               </div>
             )}
-
-            <button
-              type="button"
-              onClick={toggleSound}
-              className="neo-box-sm"
-              style={{
-                width: 38,
-                height: 38,
-                display: 'grid',
-                placeItems: 'center',
-                background: muted ? '#F1F5F9' : '#FDE047',
-                cursor: 'pointer',
-                color: '#111827',
-              }}
-              title={muted ? 'Unmute 3D Doll Sound' : 'Mute 3D Doll Sound'}
-              aria-label="Toggle 3D Doll Sound"
-            >
-              {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
-            </button>
 
             <Link
               href="/dashboard/permissions"
