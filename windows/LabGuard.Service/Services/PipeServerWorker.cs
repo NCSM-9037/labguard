@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -33,7 +34,37 @@ public sealed class PipeServerWorker : BackgroundService
     private string? _forcedSuspensionJson;
     private string? _activeScreenWatchId;
     private string? _activeScreenWatchStatus;
+    private DateTimeOffset _lastKioskIpcUtc = DateTimeOffset.UtcNow;
     private Dictionary<string, DateTimeOffset> _activeGrants = new(StringComparer.OrdinalIgnoreCase);
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    private static bool HasVisibleWindowForProcess(int pid)
+    {
+        bool found = false;
+        EnumWindows((hWnd, _) =>
+        {
+            if (!IsWindowVisible(hWnd)) return true;
+            GetWindowThreadProcessId(hWnd, out uint winPid);
+            if (winPid == (uint)pid)
+            {
+                found = true;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 
     public PipeServerWorker(
         ILogger<PipeServerWorker> logger,
@@ -161,6 +192,10 @@ public sealed class PipeServerWorker : BackgroundService
 
     private async Task<PipeResponse> DispatchAsync(PipeRequest req, CancellationToken ct)
     {
+        lock (_sessionLock)
+        {
+            _lastKioskIpcUtc = DateTimeOffset.UtcNow;
+        }
         switch (req.Action)
         {
             case "bootstrap":
@@ -982,27 +1017,34 @@ public sealed class PipeServerWorker : BackgroundService
 
                         try
                         {
+                            DateTimeOffset lastIpc;
+                            lock (_sessionLock) { lastIpc = _lastKioskIpcUtc; }
+
                             bool hasVisibleWindow = sameSessionKiosks.Any(p =>
                             {
-                                try { return p.MainWindowHandle != IntPtr.Zero; }
+                                try
+                                {
+                                    return p.MainWindowHandle != IntPtr.Zero || HasVisibleWindowForProcess(p.Id);
+                                }
                                 catch { return false; }
                             });
+                            bool ipcAlive = (DateTimeOffset.UtcNow - lastIpc).TotalSeconds < 20;
 
                             if (sameSessionKiosks.Count == 0)
                             {
                                 headlessSinceUtc = null;
                                 LaunchKioskInCurrentSession();
                             }
-                            else if (hasVisibleWindow)
+                            else if (hasVisibleWindow || ipcAlive)
                             {
                                 headlessSinceUtc = null;
                             }
                             else
                             {
                                 headlessSinceUtc ??= DateTimeOffset.UtcNow;
-                                if ((DateTimeOffset.UtcNow - headlessSinceUtc.Value).TotalSeconds >= 8)
+                                if ((DateTimeOffset.UtcNow - headlessSinceUtc.Value).TotalSeconds >= 25)
                                 {
-                                    _logger.LogWarning("Detected windowless LabGuard.Kiosk process in session {Sid}; restarting.", currentSessionId);
+                                    _logger.LogWarning("Detected unresponsive windowless LabGuard.Kiosk process in session {Sid}; restarting.", currentSessionId);
                                     foreach (var stuck in sameSessionKiosks)
                                     {
                                         try { stuck.Kill(entireProcessTree: true); } catch { }
