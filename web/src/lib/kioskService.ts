@@ -327,7 +327,9 @@ export async function recordHeartbeat(
     }
     await repo.updateComputerStatus(computer.id, active ? 'online' : 'locked', nowIso);
   } else {
-    await repo.updateComputerStatus(computer.id, 'locked', nowIso);
+    // Guard against an in-flight pre-login heartbeat overwriting a freshly created active session
+    const active = await repo.findActiveSessionByComputer(computer.id);
+    await repo.updateComputerStatus(computer.id, active ? 'online' : 'locked', nowIso);
   }
 
   return {

@@ -170,6 +170,13 @@ public sealed class PipeServerWorker : BackgroundService
             {
                 if (TryGetUpdateLockRejection(out var updResp)) return updResp;
                 if (TryGetScheduleLockRejection(out var lockResp)) return lockResp;
+                lock (_sessionLock)
+                {
+                    if (!string.IsNullOrEmpty(_activeSessionId))
+                    {
+                        return new PipeResponse { Success = false, Error = "Already signed in on this computer.", ErrorCode = "ALREADY_SIGNED_IN" };
+                    }
+                }
                 var res = await _api.SetPasswordAsync(req.StudentId ?? "", req.Password ?? "", ct);
                 UpdateSessionIfSuccess(res);
                 return res;
@@ -179,6 +186,13 @@ public sealed class PipeServerWorker : BackgroundService
             {
                 if (TryGetUpdateLockRejection(out var updResp)) return updResp;
                 if (TryGetScheduleLockRejection(out var lockResp)) return lockResp;
+                lock (_sessionLock)
+                {
+                    if (!string.IsNullOrEmpty(_activeSessionId))
+                    {
+                        return new PipeResponse { Success = false, Error = "Already signed in on this computer.", ErrorCode = "ALREADY_SIGNED_IN" };
+                    }
+                }
                 var res = await _api.LoginAsync(req.StudentId ?? "", req.Password ?? "", ct);
                 UpdateSessionIfSuccess(res);
                 return res;
@@ -432,6 +446,7 @@ public sealed class PipeServerWorker : BackgroundService
             {
                 _offlineQueue.SetActiveSession(sid);
             }
+            try { _heartbeatWakeSignal.Release(); } catch (SemaphoreFullException) { }
         }
     }
 
@@ -453,6 +468,8 @@ public sealed class PipeServerWorker : BackgroundService
             _activeSessionId = null;
             _forceLogoutReason = reason;
             _forcedSuspensionJson = suspJson;
+            _activeScreenWatchId = null;
+            _activeScreenWatchStatus = null;
         }
     }
 
@@ -913,49 +930,133 @@ public sealed class PipeServerWorker : BackgroundService
 
     private async Task RunWatchdogLoopAsync(CancellationToken ct)
     {
-        var startedAt = DateTimeOffset.UtcNow;
+        int currentSessionId;
+        using (var self = Process.GetCurrentProcess())
+        {
+            currentSessionId = self.SessionId;
+        }
+        DateTimeOffset? headlessSinceUtc = null;
 
         while (!ct.IsCancellationRequested)
         {
-            if (_config.EnforceKioskLock)
+            try
             {
-                bool locked;
-                HashSet<string>? allowedSnapshot = null;
-                lock (_sessionLock)
+                if (_config.EnforceKioskLock)
                 {
-                    locked = string.IsNullOrEmpty(_activeSessionId);
-                    if (!locked && _activeGrants.Count > 0)
+                    bool locked;
+                    HashSet<string>? allowedSnapshot = null;
+                    lock (_sessionLock)
                     {
-                        allowedSnapshot = new HashSet<string>(_activeGrants.Keys, StringComparer.OrdinalIgnoreCase);
+                        locked = string.IsNullOrEmpty(_activeSessionId);
+                        if (!locked && _activeGrants.Count > 0)
+                        {
+                            allowedSnapshot = new HashSet<string>(_activeGrants.Keys, StringComparer.OrdinalIgnoreCase);
+                        }
                     }
-                }
 
-                if (locked && Process.GetProcessesByName("LabGuard.Kiosk").Length == 0)
-                {
-                    string kioskExe = Path.Combine(AppContext.BaseDirectory, "LabGuard.Kiosk.exe");
-                    if (File.Exists(kioskExe))
+                    bool updating = _updater.GetCurrentUpdate()?.Required == true;
+
+                    // Only launch Kiosk from interactive User-Mode sessions; Session 0 Windows Services
+                    // must never spawn an invisible Session-0 Kiosk process.
+                    if (locked && !updating && currentSessionId > 0)
                     {
+                        var sameSessionKiosks = new List<Process>();
+                        foreach (var proc in Process.GetProcessesByName("LabGuard.Kiosk"))
+                        {
+                            try
+                            {
+                                if (proc.SessionId == currentSessionId)
+                                {
+                                    sameSessionKiosks.Add(proc);
+                                }
+                                else
+                                {
+                                    proc.Dispose();
+                                }
+                            }
+                            catch
+                            {
+                                proc.Dispose();
+                            }
+                        }
+
                         try
                         {
-                            Process.Start(new ProcessStartInfo(kioskExe) { UseShellExecute = true });
+                            bool hasVisibleWindow = sameSessionKiosks.Any(p =>
+                            {
+                                try { return p.MainWindowHandle != IntPtr.Zero; }
+                                catch { return false; }
+                            });
+
+                            if (sameSessionKiosks.Count == 0)
+                            {
+                                headlessSinceUtc = null;
+                                LaunchKioskInCurrentSession();
+                            }
+                            else if (hasVisibleWindow)
+                            {
+                                headlessSinceUtc = null;
+                            }
+                            else
+                            {
+                                headlessSinceUtc ??= DateTimeOffset.UtcNow;
+                                if ((DateTimeOffset.UtcNow - headlessSinceUtc.Value).TotalSeconds >= 8)
+                                {
+                                    _logger.LogWarning("Detected windowless LabGuard.Kiosk process in session {Sid}; restarting.", currentSessionId);
+                                    foreach (var stuck in sameSessionKiosks)
+                                    {
+                                        try { stuck.Kill(entireProcessTree: true); } catch { }
+                                    }
+                                    headlessSinceUtc = null;
+                                    LaunchKioskInCurrentSession();
+                                }
+                            }
                         }
-                        catch (Exception ex)
+                        finally
                         {
-                            _logger.LogWarning(ex, "Watchdog could not launch LabGuard.Kiosk");
+                            foreach (var p in sameSessionKiosks)
+                            {
+                                p.Dispose();
+                            }
                         }
                     }
-                }
+                    else
+                    {
+                        headlessSinceUtc = null;
+                    }
 
-                // Continuously close restricted tools (Task Manager, Settings, CMD, etc.) unless granted by Admin.
-                // Works even under Standard User accounts where HKLM/HKCU policy keys cannot be written.
-                bool updating = _updater.GetCurrentUpdate()?.Required == true;
-                if (!updating && (DateTimeOffset.UtcNow - startedAt).TotalSeconds >= 3)
-                {
-                    _policyManager.EnforceBlockedProcesses(allowedSnapshot);
+                    // Continuously close restricted tools (Task Manager, Settings, CMD, etc.) immediately at startup.
+                    if (!updating)
+                    {
+                        _policyManager.EnforceBlockedProcesses(allowedSnapshot);
+                    }
                 }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Watchdog loop iteration failed; continuing enforcement.");
             }
 
             await Task.Delay(500, ct);
+        }
+    }
+
+    private void LaunchKioskInCurrentSession()
+    {
+        string kioskExe = Path.Combine(AppContext.BaseDirectory, "LabGuard.Kiosk.exe");
+        if (!File.Exists(kioskExe)) return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(kioskExe)
+            {
+                WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Watchdog could not launch LabGuard.Kiosk");
         }
     }
 

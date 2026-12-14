@@ -65,6 +65,7 @@ public sealed class RuntimePathResolverTests
         string baseDir = @"C:\Users\Student\AppData\Local\LabGuard";
         string programDataCfg = @"C:\ProgramData\LabGuard\config.json";
         string localCfg = Path.Combine(baseDir, "config.json");
+        string devCfg = Path.Combine(baseDir, "config.dev.json");
 
         Assert.True(RuntimePathResolver.ResolveEnforceKioskLockFallback(
             baseDir,
@@ -72,10 +73,18 @@ public sealed class RuntimePathResolverTests
             fileExists: p => p == localCfg,
             readAllText: _ => """{"EnforceKioskLock": true}"""));
 
-        Assert.False(RuntimePathResolver.ResolveEnforceKioskLockFallback(
+        // Production config.json cannot disable kiosk lock even if tampered with in User-Mode
+        Assert.True(RuntimePathResolver.ResolveEnforceKioskLockFallback(
             baseDir,
             programDataCfg,
             fileExists: p => p == localCfg,
+            readAllText: _ => """{"EnforceKioskLock": false}"""));
+
+        // Only config.dev.json can opt out for local dev testing
+        Assert.False(RuntimePathResolver.ResolveEnforceKioskLockFallback(
+            baseDir,
+            programDataCfg,
+            fileExists: p => p == devCfg,
             readAllText: _ => """{"EnforceKioskLock": false}"""));
 
         // Corrupt/unreadable production config.json still defaults to locked for safety

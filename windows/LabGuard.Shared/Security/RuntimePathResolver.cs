@@ -86,6 +86,13 @@ public static class RuntimePathResolver
             return false;
         }
 
+        // Production config.json always enforces kiosk lock so student-profile edits cannot bypass it;
+        // only config.dev.json allows EnforceKioskLock = false for local developer testing.
+        if (!cfgPath.EndsWith("config.dev.json", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
         try
         {
             string json = readAllText(cfgPath);
@@ -101,10 +108,9 @@ public static class RuntimePathResolver
         }
         catch
         {
-            // Keep locked if config.json exists in production directory
-            return !cfgPath.EndsWith("config.dev.json", StringComparison.OrdinalIgnoreCase);
+            return false;
         }
 
-        return !cfgPath.EndsWith("config.dev.json", StringComparison.OrdinalIgnoreCase);
+        return false;
     }
 }

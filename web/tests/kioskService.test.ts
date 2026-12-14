@@ -297,4 +297,14 @@ describe('Feature 1: Kiosk Authentication Service', () => {
       code: 'STUDENT_SUSPENDED',
     });
   });
+
+  it('does not overwrite online status back to locked when an unauthenticated heartbeat races right after login', async () => {
+    const { repo } = createFixture();
+    const pc1 = repo.computers[0];
+    await setFirstTimePasswordAndLogin(repo, pc1, 'stu-1', '1234');
+    expect(pc1.status).toBe('online');
+
+    await recordHeartbeat(repo, pc1, undefined);
+    expect(pc1.status).toBe('online');
+  });
 });

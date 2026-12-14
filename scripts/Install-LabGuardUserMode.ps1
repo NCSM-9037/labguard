@@ -68,7 +68,6 @@ $vbsContent = @"
 Set WshShell = CreateObject("WScript.Shell")
 WshShell.CurrentDirectory = "$installDir"
 WshShell.Run Chr(34) & "$svcExe" & Chr(34), 0, False
-WScript.Sleep 1500
 WshShell.Run Chr(34) & "$kioskExe" & Chr(34), 1, False
 "@
 Set-Content -Path $vbsPath -Value $vbsContent -Encoding ASCII

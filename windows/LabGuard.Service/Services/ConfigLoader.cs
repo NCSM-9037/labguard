@@ -25,6 +25,11 @@ public static class ConfigLoader
         }
 
         string json = File.ReadAllText(targetPath);
-        return JsonSerializer.Deserialize<LabGuardConfig>(json, JsonOptions) ?? new LabGuardConfig();
+        var cfg = JsonSerializer.Deserialize<LabGuardConfig>(json, JsonOptions) ?? new LabGuardConfig();
+        if (!targetPath.EndsWith("config.dev.json", StringComparison.OrdinalIgnoreCase))
+        {
+            cfg.EnforceKioskLock = true;
+        }
+        return cfg;
     }
 }

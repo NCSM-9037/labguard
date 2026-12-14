@@ -170,6 +170,7 @@ function resetToBatches() {
   els.studentSearch.value = '';
   els.passwordInput.value = '';
   els.confirmInput.value = '';
+  els.submitBtn.disabled = false;
   showError('');
   els.title.textContent = 'Welcome back, friend.';
   els.subtitle.textContent = 'Select your batch to continue.';
@@ -512,14 +513,16 @@ els.viewPassword.addEventListener('submit', async (e) => {
     studentId: state.selectedStudent.id,
     password,
   });
-  els.submitBtn.disabled = false;
 
   if (!resp.success) {
+    els.submitBtn.disabled = false;
     showError(resp.error || 'Authentication failed.');
     character3d.playWrongPassword();
     return;
   }
 
+  // Keep submit button locked during the post-login dance until reset_kiosk resets the form
+  els.submitBtn.disabled = true;
   els.submitBtn.textContent = 'Signed in!';
   character3d.playLoginSuccess();
 });

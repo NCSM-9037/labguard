@@ -169,19 +169,21 @@ export class SupabaseKioskRepository implements KioskRepository {
       .select('id, student_id, computer_id, login_time, logout_time, last_seen_at, status, logout_reason')
       .eq('student_id', studentId)
       .eq('status', 'active')
-      .maybeSingle();
+      .order('login_time', { ascending: false })
+      .limit(1);
 
     if (error) throw new Error(error.message);
-    if (!data) return null;
+    const row = data?.[0];
+    if (!row) return null;
 
     const { data: comp } = await this.db
       .from('computers')
       .select('pc_name')
-      .eq('id', data.computer_id)
+      .eq('id', row.computer_id)
       .maybeSingle();
 
     return {
-      ...(data as SessionRecord),
+      ...(row as SessionRecord),
       pc_name: (comp?.pc_name as string | undefined) ?? undefined,
     };
   }
@@ -192,10 +194,11 @@ export class SupabaseKioskRepository implements KioskRepository {
       .select('id, student_id, computer_id, login_time, logout_time, last_seen_at, status, logout_reason')
       .eq('computer_id', computerId)
       .eq('status', 'active')
-      .maybeSingle();
+      .order('login_time', { ascending: false })
+      .limit(1);
 
     if (error) throw new Error(error.message);
-    return data as SessionRecord | null;
+    return (data?.[0] as SessionRecord | undefined) ?? null;
   }
 
   async createSession(

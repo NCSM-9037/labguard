@@ -10,8 +10,16 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        bool windowShown = false;
         DispatcherUnhandledException += (_, args) =>
         {
+            // Never keep a windowless zombie process alive if startup fails before MainWindow shows
+            if (!windowShown)
+            {
+                args.Handled = false;
+                Shutdown(1);
+                return;
+            }
             args.Handled = true;
         };
 
@@ -27,6 +35,7 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
         _mainWindow = new MainWindow();
         _mainWindow.Show();
+        windowShown = true;
     }
 
     protected override void OnExit(ExitEventArgs e)

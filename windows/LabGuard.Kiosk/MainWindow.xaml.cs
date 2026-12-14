@@ -236,6 +236,19 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if ((action == "login" || action == "set_password") && !string.IsNullOrEmpty(_activeSessionId))
+            {
+                string dupReply = JsonSerializer.Serialize(new
+                {
+                    requestId,
+                    success = false,
+                    error = "Already signed in on this workstation.",
+                    errorCode = "ALREADY_SIGNED_IN",
+                });
+                KioskWebView.CoreWebView2.PostWebMessageAsJson(dupReply);
+                return;
+            }
+
             PipeRequest pipeReq = new() { Action = action };
             if (root.TryGetProperty("studentId", out var sid)) pipeReq.StudentId = sid.GetString();
             if (root.TryGetProperty("password", out var pwd)) pipeReq.Password = pwd.GetString();
@@ -315,8 +328,19 @@ public partial class MainWindow : Window
         _isLoggingOut = true;
         try
         {
-            await _activitySampler.FlushNowAsync();
+            if (reason is "normal" or "idle" or "shutdown")
+            {
+                try
+                {
+                    await _activitySampler.FlushNowAsync().WaitAsync(TimeSpan.FromMilliseconds(1200));
+                }
+                catch
+                {
+                    // Never delay locking if telemetry flush times out
+                }
+            }
             _activitySampler.Stop();
+            StopScreenStream();
             StopUsbWatch();
             _permissionWindow?.Close();
             _permissionWindow = null;
@@ -518,6 +542,14 @@ public partial class MainWindow : Window
         {
             ScheduleLockOverlay.Visibility = Visibility.Collapsed;
         }
+        else if (_enforceKioskLock && !IsUpdateLockActive())
+        {
+            // Continuously re-assert fullscreen Kiosk lock if minimized/hidden while unlocked
+            if (!IsVisible) Show();
+            if (WindowState != WindowState.Maximized) WindowState = WindowState.Maximized;
+            if (!Topmost) Topmost = true;
+            _keyboardGuard.Enable();
+        }
 
         try
         {
@@ -526,7 +558,11 @@ public partial class MainWindow : Window
                 await LoadRuntimeConfigAsync();
             }
 
-            var resp = await _pipe.SendAsync(new PipeRequest { Action = "get_session_state" });
+            var resp = await _pipe.SendAsync(new PipeRequest
+            {
+                Action = "get_session_state",
+                SessionId = _activeSessionId,
+            });
             if (!resp.Success && resp.ErrorCode == "SERVICE_UNAVAILABLE")
             {
                 EnsureServiceRunningIfNotUpdating();
@@ -535,6 +571,18 @@ public partial class MainWindow : Window
 
             if (resp.Success && resp.Data is not null)
             {
+                if (hasSession &&
+                    resp.Data.Value.TryGetProperty("force_logout", out var flEl) &&
+                    flEl.GetBoolean())
+                {
+                    string reason = resp.Data.Value.TryGetProperty("force_logout_reason", out var frEl) &&
+                                    !string.IsNullOrWhiteSpace(frEl.GetString())
+                        ? frEl.GetString()!
+                        : "forced";
+                    await LogoutAndLockAsync(reason);
+                    return;
+                }
+
                 if (!hasSession)
                 {
                     object? lockPayload = null;
@@ -714,19 +762,22 @@ public partial class MainWindow : Window
         }
     }
 
+    private static bool IsUpdateLockActive()
+    {
+        string lockMarkerPath = Path.Combine(Path.GetTempPath(), LabGuardConstants.UpdateLockFileName);
+        if (!File.Exists(lockMarkerPath)) return false;
+        var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(lockMarkerPath);
+        return age.TotalSeconds < 60;
+    }
+
     private void EnsureServiceRunningIfNotUpdating()
     {
         if (!_enforceKioskLock || _allowClose) return;
         if ((DateTimeOffset.UtcNow - _lastServiceRestartAttempt).TotalSeconds < 6) return;
 
-        string lockMarkerPath = Path.Combine(Path.GetTempPath(), LabGuardConstants.UpdateLockFileName);
-        if (File.Exists(lockMarkerPath))
+        if (IsUpdateLockActive())
         {
-            var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(lockMarkerPath);
-            if (age.TotalSeconds < 60)
-            {
-                return;
-            }
+            return;
         }
 
         if (Process.GetProcessesByName("LabGuard.Service").Length > 0) return;
