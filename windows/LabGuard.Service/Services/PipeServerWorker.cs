@@ -311,6 +311,15 @@ public sealed class PipeServerWorker : BackgroundService
                 return res;
             }
 
+            case "ai_inspect":
+            {
+                if (string.IsNullOrWhiteSpace(req.PayloadJson))
+                {
+                    return new PipeResponse { Success = false, Error = "Empty AI inspect payload.", ErrorCode = "BAD_REQUEST" };
+                }
+                return await _api.SendAiInspectJsonAsync(req.PayloadJson, ct);
+            }
+
             case "get_session_state":
             {
                 string? sid;

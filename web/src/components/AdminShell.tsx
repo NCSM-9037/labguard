@@ -2,11 +2,12 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   BarChart3,
   Bell,
+  Bot,
   CalendarClock,
   FileSpreadsheet,
   GlobeLock,
@@ -26,6 +27,7 @@ interface AdminShellProps {
   title: string;
   subtitleTag: string;
   pendingPermissionsCount?: number;
+  pendingAiRecommendationsCount?: number;
   searchQuery?: string;
   onSearchChange?: (q: string) => void;
   children: React.ReactNode;
@@ -37,6 +39,7 @@ const NAV_GROUPS = [
     items: [
       { href: '/dashboard', label: 'OVERVIEW', icon: LayoutDashboard },
       { href: '/dashboard/permissions', label: 'PERMISSIONS', icon: ShieldCheck, badgeKey: 'permissions' as const },
+      { href: '/dashboard/ai-guard', label: 'AI GUARDRAILS', icon: Bot, badgeKey: 'ai' as const },
       { href: '/dashboard/computers', label: 'COMPUTERS', icon: Monitor },
       { href: '/dashboard/sessions', label: 'SESSION HISTORY', icon: History },
       { href: '/dashboard/screens', label: 'LIVE SCREENS', icon: Activity },
@@ -63,6 +66,7 @@ export function AdminShell({
   title,
   subtitleTag,
   pendingPermissionsCount = 0,
+  pendingAiRecommendationsCount,
   searchQuery = '',
   onSearchChange,
   children,
@@ -70,6 +74,7 @@ export function AdminShell({
   const pathname = usePathname();
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [autoAiCount, setAutoAiCount] = useState(0);
   const [showPwModal, setShowPwModal] = useState(false);
   const [currPw, setCurrPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -77,6 +82,33 @@ export function AdminShell({
   const [pwBusy, setPwBusy] = useState(false);
   const [pwMsg, setPwMsg] = useState<string | null>(null);
   const [pwErr, setPwErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof pendingAiRecommendationsCount === 'number') return;
+    let active = true;
+    const pollAi = async () => {
+      try {
+        const res = await fetch('/api/admin/overview');
+        if (res.ok && active) {
+          const ov = await res.json();
+          setAutoAiCount(ov.pending_ai_recommendations ?? 0);
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    };
+    pollAi();
+    const timer = setInterval(pollAi, 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [pendingAiRecommendationsCount]);
+
+  const effectiveAiCount =
+    typeof pendingAiRecommendationsCount === 'number'
+      ? pendingAiRecommendationsCount
+      : autoAiCount;
 
   const handleLogout = async () => {
     await fetch('/api/admin/auth/logout', { method: 'POST' });
@@ -226,6 +258,20 @@ export function AdminShell({
                         }}
                       >
                         {pendingPermissionsCount}
+                      </span>
+                    )}
+                    {item.badgeKey === 'ai' && effectiveAiCount > 0 && (
+                      <span
+                        style={{
+                          background: '#FB7185',
+                          color: '#111827',
+                          border: '1.5px solid #111827',
+                          padding: '1px 6px',
+                          fontSize: 11,
+                          fontWeight: 900,
+                        }}
+                      >
+                        {effectiveAiCount}
                       </span>
                     )}
                   </Link>

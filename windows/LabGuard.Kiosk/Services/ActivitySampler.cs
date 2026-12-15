@@ -55,6 +55,11 @@ public sealed class ActivitySampler : IDisposable
     private string? _sessionId;
     private int _idleLogoutMinutes = 15;
     private bool _enforceIdleLogout;
+    private string _lastSeenFocusKey = string.Empty;
+    private string _lastInspectedFocusKey = string.Empty;
+    private int _focusStableTicks;
+    private DateTimeOffset _lastAiInspectUtc = DateTimeOffset.MinValue;
+    private int _aiInspectInFlight;
 
     public event Action<string>? ForceOrIdleLogoutTriggered;
 
@@ -71,6 +76,10 @@ public sealed class ActivitySampler : IDisposable
         _enforceIdleLogout = enforceIdleLogout;
         _appDeltas.Clear();
         _webDeltas.Clear();
+        _lastSeenFocusKey = string.Empty;
+        _lastInspectedFocusKey = string.Empty;
+        _focusStableTicks = 0;
+        _lastAiInspectUtc = DateTimeOffset.MinValue;
 
         _cts = new CancellationTokenSource();
         _loopTask = Task.Run(() => RunLoopAsync(_cts.Token));
@@ -132,6 +141,9 @@ public sealed class ActivitySampler : IDisposable
                     var key = (fgDomain.ToLowerInvariant(), fgTitle ?? string.Empty);
                     _webDeltas[key] = _webDeltas.GetValueOrDefault(key) + 2;
                 }
+
+                // Trigger AI screen check only when student switches software (Alt+Tab), browser tab, or video title
+                MaybeTriggerAiScreenInspect(sid, fgApp, fgTitle, fgDomain, ct);
 
                 sampleCount++;
                 // Check force_logout every 4s and flush full telemetry every 10s
@@ -291,6 +303,68 @@ public sealed class ActivitySampler : IDisposable
 
         int idleSec = GetIdleSeconds();
         return (fgApp, fgTitle, fgDomain, openApps.OrderBy(x => x).ToList(), idleSec);
+    }
+
+    private void MaybeTriggerAiScreenInspect(
+        string sessionId,
+        string? fgApp,
+        string? fgTitle,
+        string? fgDomain,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(fgApp)) return;
+
+        string focusKey = $"{fgApp}|{fgTitle ?? string.Empty}|{fgDomain ?? string.Empty}";
+        if (!string.Equals(focusKey, _lastSeenFocusKey, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastSeenFocusKey = focusKey;
+            _focusStableTicks = 0;
+            return;
+        }
+
+        _focusStableTicks++;
+        if (_focusStableTicks < 1) return;
+        if (string.Equals(focusKey, _lastInspectedFocusKey, StringComparison.OrdinalIgnoreCase)) return;
+
+        var now = DateTimeOffset.UtcNow;
+        if ((now - _lastAiInspectUtc).TotalSeconds < 12) return;
+        if (Interlocked.CompareExchange(ref _aiInspectInFlight, 1, 0) != 0) return;
+
+        _lastInspectedFocusKey = focusKey;
+        _lastAiInspectUtc = now;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                string? dataUrl = ScreenCaptureService.CapturePrimaryScreenAsDataUrl(720, 50L);
+                if (string.IsNullOrEmpty(dataUrl) || ct.IsCancellationRequested) return;
+
+                string payloadJson = JsonSerializer.Serialize(new
+                {
+                    session_id = sessionId,
+                    active_app = fgApp,
+                    active_window_title = fgTitle,
+                    active_domain = fgDomain,
+                    screenshot_data_url = dataUrl,
+                });
+
+                await _pipe.SendAsync(new PipeRequest
+                {
+                    Action = "ai_inspect",
+                    SessionId = sessionId,
+                    PayloadJson = payloadJson,
+                }, ct);
+            }
+            catch
+            {
+                // Non-critical background AI inspection
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _aiInspectInFlight, 0);
+            }
+        }, ct);
     }
 
     private static string? InferDomainFromTitle(string? title)

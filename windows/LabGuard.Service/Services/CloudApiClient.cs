@@ -94,12 +94,18 @@ public sealed class CloudApiClient
             null,
             ct);
 
-    public async Task<PipeResponse> SendTelemetryJsonAsync(string telemetryJson, CancellationToken ct)
+    public Task<PipeResponse> SendTelemetryJsonAsync(string telemetryJson, CancellationToken ct)
+        => SendRawJsonAsync("api/kiosk/telemetry", telemetryJson, ct);
+
+    public Task<PipeResponse> SendAiInspectJsonAsync(string aiInspectJson, CancellationToken ct)
+        => SendRawJsonAsync("api/kiosk/ai-inspect", aiInspectJson, ct);
+
+    private async Task<PipeResponse> SendRawJsonAsync(string relativeUrl, string payloadJson, CancellationToken ct)
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Post, "api/kiosk/telemetry");
-            req.Content = new StringContent(telemetryJson, Encoding.UTF8, "application/json");
+            using var req = new HttpRequestMessage(HttpMethod.Post, relativeUrl);
+            req.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
             using var resp = await _http.SendAsync(req, ct);
             string raw = await resp.Content.ReadAsStringAsync(ct);
 
