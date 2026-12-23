@@ -69,8 +69,8 @@ export function parseVisionJsonResponse(rawText: string): {
 
 export class OpenRouterVisionEvaluator implements AiVisionEvaluator {
   async evaluateScreenshot(input: AiVisionCheckInput): Promise<AiVisionCheckResult> {
-    const models = buildVisionModelFallbackList(input.model);
-    let lastError = 'All free OpenRouter vision models failed.';
+    const models = buildVisionModelFallbackList(input.model).slice(0, 2);
+    let lastError = 'Free OpenRouter vision models failed.';
 
     const systemPrompt = [
       'You are LabGuard AI, monitoring a school/college computer lab screen.',
@@ -112,11 +112,14 @@ export class OpenRouterVisionEvaluator implements AiVisionEvaluator {
               },
             ],
           }),
-          signal: AbortSignal.timeout(25_000),
+          signal: AbortSignal.timeout(8_000),
         });
 
         if (!res.ok) {
           lastError = `OpenRouter (${model}) HTTP ${res.status}`;
+          if (res.status === 401 || res.status === 403) {
+            break;
+          }
           continue;
         }
 

@@ -3,10 +3,12 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Input;
+using System.Windows.Interop;
 using LabGuard.Kiosk.Services;
 using LabGuard.Shared;
 using LabGuard.Shared.Models;
@@ -36,6 +38,18 @@ public partial class MainWindow : Window
     private string _activeStudentName = string.Empty;
     private string? _activeScreenWatchId;
     private CancellationTokenSource? _screenStreamCts;
+    private const int WmQueryEndSession = 0x0011;
+    private const int WmEndSession = 0x0016;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShutdownBlockReasonCreate(IntPtr hWnd, string pwszReason);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShutdownBlockReasonDestroy(IntPtr hWnd);
+
+    private HwndSource? _hwndSource;
     private volatile bool _streamWebRtcConnected;
     private volatile bool _streamFallbackMode;
 
@@ -51,8 +65,87 @@ public partial class MainWindow : Window
         Loaded += MainWindow_Loaded;
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        if (handle != IntPtr.Zero)
+        {
+            _hwndSource = HwndSource.FromHwnd(handle);
+            _hwndSource?.AddHook(WndProcHook);
+        }
+        UpdateShutdownBlockReason();
+    }
+
+    private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        bool lockedAtLogin = _enforceKioskLock && !_allowClose && string.IsNullOrEmpty(_activeSessionId);
+
+        if (msg == WmQueryEndSession && lockedAtLogin)
+        {
+            UpdateShutdownBlockReason();
+            ApplyWindowLockMode(true);
+            Show();
+            Activate();
+            handled = true;
+            return IntPtr.Zero;
+        }
+
+        if (msg == WmEndSession && wParam == IntPtr.Zero)
+        {
+            // Shutdown was cancelled by the user: immediately re-assert lock and revive Service if Windows stopped it.
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (_enforceKioskLock && !_allowClose && string.IsNullOrEmpty(_activeSessionId))
+                {
+                    ApplyWindowLockMode(true);
+                    Show();
+                    Activate();
+                }
+                EnsureServiceRunningIfNotUpdating();
+            });
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private void UpdateShutdownBlockReason()
+    {
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+
+        try
+        {
+            if (_enforceKioskLock && !_allowClose && string.IsNullOrEmpty(_activeSessionId))
+            {
+                ShutdownBlockReasonCreate(handle, "LabGuard login screen is active. Sign in to use this computer.");
+            }
+            else
+            {
+                ShutdownBlockReasonDestroy(handle);
+            }
+        }
+        catch
+        {
+            // Best-effort OS shutdown guard
+        }
+    }
+
     private async void SystemEvents_SessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e)
     {
+        if (_enforceKioskLock && !_allowClose && string.IsNullOrEmpty(_activeSessionId))
+        {
+            e.Cancel = true;
+            UpdateShutdownBlockReason();
+            await Dispatcher.InvokeAsync(() =>
+            {
+                ApplyWindowLockMode(true);
+                Show();
+                Activate();
+            });
+            return;
+        }
+
         if (!string.IsNullOrEmpty(_activeSessionId))
         {
             await _activitySampler.FlushNowAsync();
@@ -134,6 +227,7 @@ public partial class MainWindow : Window
             Topmost = false;
             ShowInTaskbar = true;
         }
+        UpdateShutdownBlockReason();
     }
 
     private async Task InitializeWebViewAsync()
@@ -305,6 +399,7 @@ public partial class MainWindow : Window
 
         _keyboardGuard.Disable();
         _monitorCover.HideCovers();
+        UpdateShutdownBlockReason();
         StartUsbWatch();
         if (!string.IsNullOrEmpty(_activeSessionId))
         {
@@ -806,6 +901,16 @@ public partial class MainWindow : Window
     {
         NetworkChange.NetworkAvailabilityChanged -= SystemNetwork_AvailabilityChanged;
         Microsoft.Win32.SystemEvents.SessionEnding -= SystemEvents_SessionEnding;
+        if (_hwndSource is not null)
+        {
+            _hwndSource.RemoveHook(WndProcHook);
+            IntPtr handle = _hwndSource.Handle;
+            if (handle != IntPtr.Zero)
+            {
+                try { ShutdownBlockReasonDestroy(handle); } catch { }
+            }
+            _hwndSource = null;
+        }
         StopScreenStream();
         _scheduleWatchTimer?.Stop();
         _activitySampler.Dispose();

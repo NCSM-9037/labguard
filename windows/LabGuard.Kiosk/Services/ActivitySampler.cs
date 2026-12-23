@@ -323,11 +323,11 @@ public sealed class ActivitySampler : IDisposable
         }
 
         _focusStableTicks++;
-        if (_focusStableTicks < 1) return;
+        if (_focusStableTicks < 2) return;
         if (string.Equals(focusKey, _lastInspectedFocusKey, StringComparison.OrdinalIgnoreCase)) return;
 
         var now = DateTimeOffset.UtcNow;
-        if ((now - _lastAiInspectUtc).TotalSeconds < 12) return;
+        if ((now - _lastAiInspectUtc).TotalSeconds < 60) return;
         if (Interlocked.CompareExchange(ref _aiInspectInFlight, 1, 0) != 0) return;
 
         _lastInspectedFocusKey = focusKey;

@@ -18,7 +18,7 @@ export const DEFAULT_AI_GUARD_CONFIG: AiGuardConfig = {
   default_duration_unit: 'days',
   default_duration_value: 2,
   openrouter_model: 'openrouter/free',
-  cooldown_seconds: 12,
+  cooldown_seconds: 60,
   openrouter_api_key: null,
 };
 
@@ -69,7 +69,7 @@ export async function getAiGuardDashboardData(
 ) {
   const [stored, recommendations] = await Promise.all([
     repo.getConfig(),
-    repo.listRecommendations(80),
+    repo.listRecommendations(30),
   ]);
   const cfg: AiGuardConfig = stored ? { ...DEFAULT_AI_GUARD_CONFIG, ...stored } : { ...DEFAULT_AI_GUARD_CONFIG };
 
@@ -127,7 +127,7 @@ export async function updateAiGuardConfig(
     default_duration_unit: input.default_duration_unit === 'hours' ? 'hours' : 'days',
     default_duration_value: Math.max(1, Math.min(365, Math.round(input.default_duration_value))),
     openrouter_model: model,
-    cooldown_seconds: Math.max(5, Math.min(300, Math.round(input.cooldown_seconds ?? 12))),
+    cooldown_seconds: Math.max(15, Math.min(300, Math.round(input.cooldown_seconds ?? 60))),
     openrouter_api_key: nextKey,
   };
 
@@ -166,16 +166,18 @@ export async function inspectScreenForAiGuard(
     return { checked: false, violation: false, skipped_reason: 'missing_api_key' };
   }
 
+  const nowMs = now.getTime();
+  const effectiveCooldownSeconds = Math.max(15, cfg.cooldown_seconds || 60);
+  const lastMs = computerLastInspectMs.get(computerId) ?? 0;
+  if (nowMs - lastMs < effectiveCooldownSeconds * 1000) {
+    return { checked: false, violation: false, skipped_reason: 'cooldown' };
+  }
+
   const sessionCtx = await repo.findActiveSessionContext(input.session_id, computerId);
   if (!sessionCtx) {
     return { checked: false, violation: false, skipped_reason: 'inactive_session' };
   }
 
-  const nowMs = now.getTime();
-  const lastMs = computerLastInspectMs.get(computerId) ?? 0;
-  if (nowMs - lastMs < cfg.cooldown_seconds * 1000) {
-    return { checked: false, violation: false, skipped_reason: 'cooldown' };
-  }
   computerLastInspectMs.set(computerId, nowMs);
 
   const evalRes = await vision.evaluateScreenshot({

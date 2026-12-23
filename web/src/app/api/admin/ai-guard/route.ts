@@ -9,7 +9,7 @@ const updateConfigSchema = z.object({
   default_duration_unit: z.enum(['hours', 'days']),
   default_duration_value: z.number().int().min(1).max(365),
   openrouter_model: z.string().min(3).max(120),
-  cooldown_seconds: z.number().int().min(5).max(300).optional(),
+  cooldown_seconds: z.number().int().min(15).max(300).optional(),
   openrouter_api_key: z.string().max(200).nullable().optional(),
   clear_api_key: z.boolean().optional(),
 });

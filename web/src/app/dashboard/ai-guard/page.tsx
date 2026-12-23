@@ -48,7 +48,7 @@ export default function AiGuardrailsPage() {
   const [defaultUnit, setDefaultUnit] = useState<AiDurationUnit>('days');
   const [defaultValue, setDefaultValue] = useState(2);
   const [openRouterModel, setOpenRouterModel] = useState('openrouter/free');
-  const [cooldownSeconds, setCooldownSeconds] = useState(12);
+  const [cooldownSeconds, setCooldownSeconds] = useState(60);
   const [newApiKey, setNewApiKey] = useState('');
 
   // Per-recommendation editable overrides
@@ -98,8 +98,21 @@ export default function AiGuardrailsPage() {
 
   useEffect(() => {
     loadData(false);
-    const t = setInterval(() => loadData(true), 5000);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadData(true);
+      }
+    }, 20000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadData(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadData]);
 
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -325,10 +338,10 @@ export default function AiGuardrailsPage() {
             </label>
             <input
               type="number"
-              min={5}
+              min={15}
               max={300}
               value={cooldownSeconds}
-              onChange={(e) => setCooldownSeconds(Math.max(5, Number(e.target.value) || 12))}
+              onChange={(e) => setCooldownSeconds(Math.max(15, Number(e.target.value) || 60))}
               className="neo-input"
               style={{ width: '100%', padding: '8px 10px', fontWeight: 800 }}
             />
