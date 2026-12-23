@@ -40,6 +40,12 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _screenStreamCts;
     private const int WmQueryEndSession = 0x0011;
     private const int WmEndSession = 0x0016;
+    private const int SwRestore = 9;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpShowWindow = 0x0040;
+    private static readonly IntPtr HwndTopMost = new(-1);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -49,7 +55,31 @@ public partial class MainWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ShutdownBlockReasonDestroy(IntPtr hWnd);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+
     private HwndSource? _hwndSource;
+    private bool _isReassertingFocus;
     private volatile bool _streamWebRtcConnected;
     private volatile bool _streamFallbackMode;
 
@@ -62,7 +92,78 @@ public partial class MainWindow : Window
             Dispatcher.InvokeAsync(() => LogoutAndLockAsync(reason));
         };
         Microsoft.Win32.SystemEvents.SessionEnding += SystemEvents_SessionEnding;
+        Deactivated += MainWindow_Deactivated;
         Loaded += MainWindow_Loaded;
+    }
+
+    private void MainWindow_Deactivated(object? sender, EventArgs e)
+    {
+        if (!_enforceKioskLock || _allowClose || !string.IsNullOrEmpty(_activeSessionId) || IsUpdateLockActive())
+        {
+            return;
+        }
+        if (_isReassertingFocus) return;
+        _isReassertingFocus = true;
+        Dispatcher.InvokeAsync(() =>
+        {
+            try
+            {
+                if (_enforceKioskLock && !_allowClose && string.IsNullOrEmpty(_activeSessionId) && !IsUpdateLockActive())
+                {
+                    ForceBringToFront();
+                    _keyboardGuard.Enable();
+                }
+            }
+            finally
+            {
+                _isReassertingFocus = false;
+            }
+        });
+    }
+
+    private void ForceBringToFront()
+    {
+        try
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized)
+            {
+                IntPtr minHandle = new WindowInteropHelper(this).Handle;
+                if (minHandle != IntPtr.Zero) ShowWindow(minHandle, SwRestore);
+            }
+            if (WindowStyle != WindowStyle.None) WindowStyle = WindowStyle.None;
+            if (ResizeMode != ResizeMode.NoResize) ResizeMode = ResizeMode.NoResize;
+            if (WindowState != WindowState.Maximized) WindowState = WindowState.Maximized;
+            Topmost = true;
+            ShowInTaskbar = false;
+
+            IntPtr handle = new WindowInteropHelper(this).Handle;
+            if (handle != IntPtr.Zero)
+            {
+                IntPtr fgHwnd = GetForegroundWindow();
+                bool ownedBySelf = fgHwnd != IntPtr.Zero && (fgHwnd == handle || IsChild(handle, fgHwnd));
+
+                if (ownedBySelf)
+                {
+                    SetWindowPos(handle, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+                }
+                else
+                {
+                    SetWindowPos(handle, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
+                    BringWindowToTop(handle);
+                    SetForegroundWindow(handle);
+                    Activate();
+                }
+            }
+            else
+            {
+                Activate();
+            }
+        }
+        catch
+        {
+            // Keep UI responsive during transient window state transitions
+        }
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -84,9 +185,8 @@ public partial class MainWindow : Window
         if (msg == WmQueryEndSession && lockedAtLogin)
         {
             UpdateShutdownBlockReason();
-            ApplyWindowLockMode(true);
-            Show();
-            Activate();
+            ForceBringToFront();
+            _keyboardGuard.Enable();
             handled = true;
             return IntPtr.Zero;
         }
@@ -98,9 +198,9 @@ public partial class MainWindow : Window
             {
                 if (_enforceKioskLock && !_allowClose && string.IsNullOrEmpty(_activeSessionId))
                 {
-                    ApplyWindowLockMode(true);
-                    Show();
-                    Activate();
+                    UpdateShutdownBlockReason();
+                    ForceBringToFront();
+                    _keyboardGuard.Enable();
                 }
                 EnsureServiceRunningIfNotUpdating();
             });
@@ -139,9 +239,8 @@ public partial class MainWindow : Window
             UpdateShutdownBlockReason();
             await Dispatcher.InvokeAsync(() =>
             {
-                ApplyWindowLockMode(true);
-                Show();
-                Activate();
+                ForceBringToFront();
+                _keyboardGuard.Enable();
             });
             return;
         }
@@ -639,10 +738,8 @@ public partial class MainWindow : Window
         }
         else if (_enforceKioskLock && !IsUpdateLockActive())
         {
-            // Continuously re-assert fullscreen Kiosk lock if minimized/hidden while unlocked
-            if (!IsVisible) Show();
-            if (WindowState != WindowState.Maximized) WindowState = WindowState.Maximized;
-            if (!Topmost) Topmost = true;
+            // Continuously re-assert Win32 HWND_TOPMOST Z-order, foreground focus, and keyboard hook while locked
+            ForceBringToFront();
             _keyboardGuard.Enable();
         }
 
@@ -899,6 +996,7 @@ public partial class MainWindow : Window
 
     public void DisposeTray()
     {
+        Deactivated -= MainWindow_Deactivated;
         NetworkChange.NetworkAvailabilityChanged -= SystemNetwork_AvailabilityChanged;
         Microsoft.Win32.SystemEvents.SessionEnding -= SystemEvents_SessionEnding;
         if (_hwndSource is not null)

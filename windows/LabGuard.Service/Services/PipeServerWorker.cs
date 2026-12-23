@@ -998,7 +998,9 @@ public sealed class PipeServerWorker : BackgroundService
                         }
                     }
 
-                    bool updating = _updater.GetCurrentUpdate()?.Required == true;
+                    var currentUpd = _updater.GetCurrentUpdate();
+                    bool updating = currentUpd?.Required == true &&
+                        !string.Equals(currentUpd.Status, "failed", StringComparison.OrdinalIgnoreCase);
 
                     // Only launch Kiosk from interactive User-Mode sessions; Session 0 Windows Services
                     // must never spawn an invisible Session-0 Kiosk process.

@@ -47,12 +47,53 @@ public sealed class KioskKeyboardGuard : IDisposable
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PointStruct
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MsgStruct
+    {
+        public IntPtr hWnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public PointStruct pt;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessage(out MsgStruct lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TranslateMessage(ref MsgStruct lpMsg);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessage(ref MsgStruct lpMsg);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostThreadMessage(uint idThread, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    private const uint WmQuit = 0x0012;
+
+    private readonly object _sync = new();
     private readonly LowLevelKeyboardProc _proc;
+    private Thread? _hookThread;
+    private uint _hookThreadId;
     private IntPtr _hookHandle = IntPtr.Zero;
     private bool _lWinDown;
     private bool _rWinDown;
+    private volatile bool _isEnabled;
 
-    public bool IsEnabled { get; private set; }
+    public bool IsEnabled => _isEnabled && _hookThread is { IsAlive: true } && _hookHandle != IntPtr.Zero;
 
     public KioskKeyboardGuard()
     {
@@ -61,25 +102,102 @@ public sealed class KioskKeyboardGuard : IDisposable
 
     public void Enable()
     {
-        if (IsEnabled) return;
-        using var curProcess = Process.GetCurrentProcess();
-        using var curModule = curProcess.MainModule;
-        IntPtr hMod = GetModuleHandle(curModule?.ModuleName);
-        _hookHandle = SetWindowsHookEx(WhKeyboardLl, _proc, hMod, 0);
-        IsEnabled = _hookHandle != IntPtr.Zero;
+        lock (_sync)
+        {
+            if (_isEnabled && _hookThread is { IsAlive: true } && _hookHandle != IntPtr.Zero)
+            {
+                return;
+            }
+
+            // Clean up any dead/detached hook state before reinstalling on a fresh dedicated thread
+            StopLocked();
+
+            using var readyEvent = new ManualResetEventSlim(false);
+            _hookThread = new Thread(() => RunHookThread(readyEvent))
+            {
+                IsBackground = true,
+                Priority = ThreadPriority.AboveNormal,
+                Name = "LabGuardKeyboardHookThread",
+            };
+            _hookThread.SetApartmentState(ApartmentState.STA);
+            _hookThread.Start();
+            readyEvent.Wait(TimeSpan.FromSeconds(2));
+        }
     }
 
     public void Disable()
     {
-        if (!IsEnabled) return;
+        lock (_sync)
+        {
+            StopLocked();
+        }
+    }
+
+    private void RunHookThread(ManualResetEventSlim readyEvent)
+    {
+        _hookThreadId = GetCurrentThreadId();
+        try
+        {
+            using var curProcess = Process.GetCurrentProcess();
+            using var curModule = curProcess.MainModule;
+            IntPtr hMod = GetModuleHandle(curModule?.ModuleName);
+            _hookHandle = SetWindowsHookEx(WhKeyboardLl, _proc, hMod, 0);
+            _isEnabled = _hookHandle != IntPtr.Zero;
+        }
+        finally
+        {
+            readyEvent.Set();
+        }
+
+        if (_hookHandle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            while (GetMessage(out MsgStruct msg, IntPtr.Zero, 0, 0) > 0)
+            {
+                TranslateMessage(ref msg);
+                DispatchMessage(ref msg);
+            }
+        }
+        finally
+        {
+            if (_hookHandle != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(_hookHandle);
+                _hookHandle = IntPtr.Zero;
+            }
+            _hookThreadId = 0;
+            _lWinDown = false;
+            _rWinDown = false;
+            _isEnabled = false;
+        }
+    }
+
+    private void StopLocked()
+    {
+        uint tid = _hookThreadId;
+        var thread = _hookThread;
+        if (tid != 0)
+        {
+            try { PostThreadMessage(tid, WmQuit, IntPtr.Zero, IntPtr.Zero); } catch { }
+        }
+        if (thread is { IsAlive: true } && thread != Thread.CurrentThread)
+        {
+            thread.Join(500);
+        }
         if (_hookHandle != IntPtr.Zero)
         {
-            UnhookWindowsHookEx(_hookHandle);
+            try { UnhookWindowsHookEx(_hookHandle); } catch { }
             _hookHandle = IntPtr.Zero;
         }
+        _hookThread = null;
+        _hookThreadId = 0;
         _lWinDown = false;
         _rWinDown = false;
-        IsEnabled = false;
+        _isEnabled = false;
     }
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
