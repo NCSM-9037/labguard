@@ -35,6 +35,7 @@ export interface ScreenComputerSummary {
   id: string;
   pc_name: string;
   status: 'online' | 'offline' | 'locked';
+  student_id: string | null;
   student_name: string | null;
   student_roll_no: string | null;
 }

@@ -2,8 +2,9 @@
 
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
-import { AppWindow, Camera, Clock, Eye, Globe, Lock, Monitor, PlayCircle, Power, X } from 'lucide-react';
+import { AppWindow, Ban, Camera, Clock, Eye, Globe, Lock, Monitor, PlayCircle, Power, X } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
+import { SuspendStudentModal } from '@/components/SuspendStudentModal';
 import type { ComputerLiveView } from '@/lib/monitoringTypes';
 import { buildWatchedContentFeed, cleanContentTitle } from '@/lib/titleHistory';
 
@@ -31,6 +32,12 @@ export default function ComputersMonitoringPage() {
   const [filter, setFilter] = useState<'all' | 'online' | 'locked' | 'offline'>('all');
   const [search, setSearch] = useState('');
   const [selectedPcId, setSelectedPcId] = useState<string | null>(null);
+  const [suspendTarget, setSuspendTarget] = useState<{
+    studentId: string;
+    studentName: string;
+    rollNo: string;
+    pcName: string;
+  } | null>(null);
   const [busyPcId, setBusyPcId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -385,6 +392,23 @@ export default function ComputersMonitoringPage() {
                           <Lock size={13} />
                           FORCE LOCK
                         </button>
+                        <button
+                          type="button"
+                          disabled={busyPcId === pc.id}
+                          onClick={() =>
+                            setSuspendTarget({
+                              studentId: sess.student_id,
+                              studentName: sess.student_name,
+                              rollNo: sess.roll_no,
+                              pcName: pc.pc_name,
+                            })
+                          }
+                          className="neo-btn"
+                          style={{ background: '#EA580C', color: '#FFFFFF', padding: '6px 10px', fontSize: 10 }}
+                        >
+                          <Ban size={13} />
+                          SUSPEND
+                        </button>
                       </>
                     )}
                   </div>
@@ -393,6 +417,17 @@ export default function ComputersMonitoringPage() {
             );
           })}
         </div>
+      )}
+
+      {suspendTarget && (
+        <SuspendStudentModal
+          studentId={suspendTarget.studentId}
+          studentName={suspendTarget.studentName}
+          rollNo={suspendTarget.rollNo}
+          pcName={suspendTarget.pcName}
+          onClose={() => setSuspendTarget(null)}
+          onSuspended={loadComputers}
+        />
       )}
 
       {/* Live App & Website Inspector Modal */}

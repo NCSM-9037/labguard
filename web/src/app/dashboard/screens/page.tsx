@@ -2,8 +2,9 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Download, Monitor, Play, Square, Wifi } from 'lucide-react';
+import { Ban, Camera, Download, Monitor, Play, Square, Wifi } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
+import { SuspendStudentModal } from '@/components/SuspendStudentModal';
 import type {
   IceCandidatePayload,
   ScreenComputerSummary,
@@ -29,6 +30,7 @@ function ScreensViewerInner() {
   const [fps, setFps] = useState(0);
   const [hasFrame, setHasFrame] = useState(false);
   const [error, setError] = useState('');
+  const [suspendOpen, setSuspendOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -442,6 +444,27 @@ function ScreensViewerInner() {
             <Download size={14} />
             SAVE SCREENSHOT (.PNG)
           </button>
+
+          {selectedPc?.student_id && selectedPc.student_name && (
+            <button
+              type="button"
+              onClick={() => setSuspendOpen(true)}
+              className="neo-btn"
+              style={{
+                background: '#EA580C',
+                color: '#FFFFFF',
+                padding: '9px 15px',
+                fontSize: 12,
+                fontWeight: 900,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <Ban size={14} />
+              SUSPEND STUDENT
+            </button>
+          )}
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -534,6 +557,16 @@ function ScreensViewerInner() {
           )}
         </div>
       </div>
+      {suspendOpen && selectedPc?.student_id && selectedPc.student_name && (
+        <SuspendStudentModal
+          studentId={selectedPc.student_id}
+          studentName={selectedPc.student_name}
+          rollNo={selectedPc.student_roll_no}
+          pcName={selectedPc.pc_name}
+          onClose={() => setSuspendOpen(false)}
+          onSuspended={loadComputers}
+        />
+      )}
     </AdminShell>
   );
 }

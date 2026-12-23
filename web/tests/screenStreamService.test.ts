@@ -19,8 +19,8 @@ import type {
 
 class FakeScreenRepo implements ScreenStreamRepository {
   computers: ScreenComputerSummary[] = [
-    { id: 'pc-1', pc_name: 'LAB-PC-01', status: 'online', student_name: 'Asha', student_roll_no: 'R1' },
-    { id: 'pc-2', pc_name: 'LAB-PC-02', status: 'online', student_name: 'Rohan', student_roll_no: 'R2' },
+    { id: 'pc-1', pc_name: 'LAB-PC-01', status: 'online', student_id: 'stu-1', student_name: 'Asha', student_roll_no: 'R1' },
+    { id: 'pc-2', pc_name: 'LAB-PC-02', status: 'online', student_id: 'stu-2', student_name: 'Rohan', student_roll_no: 'R2' },
   ];
   sessions: ScreenViewSessionRecord[] = [];
   audits: Array<{ action: string; details: Record<string, unknown> }> = [];

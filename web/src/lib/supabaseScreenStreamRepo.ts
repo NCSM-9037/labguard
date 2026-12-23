@@ -35,18 +35,19 @@ export class SupabaseScreenStreamRepository implements ScreenStreamRepository {
       this.db.from('computers').select('id, pc_name, status').order('pc_name'),
       this.db
         .from('sessions')
-        .select('computer_id, students(full_name, roll_no)')
+        .select('computer_id, student_id, students(full_name, roll_no)')
         .eq('status', 'active'),
     ]);
 
     if (pcsRes.error) throw new Error(pcsRes.error.message);
     if (sessRes.error) throw new Error(sessRes.error.message);
 
-    const studentByPc = new Map<string, { full_name: string; roll_no: string }>();
+    const studentByPc = new Map<string, { student_id: string; full_name: string; roll_no: string }>();
     for (const s of sessRes.data ?? []) {
       const stu = s.students as { full_name?: string; roll_no?: string } | null;
       if (stu?.full_name) {
         studentByPc.set(s.computer_id as string, {
+          student_id: s.student_id as string,
           full_name: stu.full_name,
           roll_no: stu.roll_no ?? '',
         });
@@ -59,6 +60,7 @@ export class SupabaseScreenStreamRepository implements ScreenStreamRepository {
         id: row.id as string,
         pc_name: row.pc_name as string,
         status: row.status as 'online' | 'offline' | 'locked',
+        student_id: stu?.student_id ?? null,
         student_name: stu?.full_name ?? null,
         student_roll_no: stu?.roll_no ?? null,
       };
