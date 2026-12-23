@@ -7,6 +7,8 @@ import { getActiveScreenWatchForComputer } from '@/lib/screenStreamService';
 import { SupabaseScreenStreamRepository } from '@/lib/supabaseScreenStreamRepo';
 import { getComputerSchedulesPayload } from '@/lib/scheduleService';
 import { SupabaseScheduleRepository } from '@/lib/supabaseScheduleRepo';
+import { consumePendingForceShutdown } from '@/lib/forceShutdownService';
+import { SupabaseForceShutdownRepository } from '@/lib/supabaseForceShutdownRepo';
 import { SupabaseWebsiteRepository } from '@/lib/supabaseWebsiteRepo';
 import { getComputerBlocklistPayload } from '@/lib/websiteBlockService';
 
@@ -27,14 +29,16 @@ export async function POST(request: Request) {
       active_permissions = status.active_grants;
     }
 
-    const [blocklist, schedulePayload, screenWatch] = await Promise.all([
+    const [blocklist, schedulePayload, screenWatch, forceShutdown] = await Promise.all([
       getComputerBlocklistPayload(new SupabaseWebsiteRepository(), computer.id),
       getComputerSchedulesPayload(new SupabaseScheduleRepository(), computer.id),
       getActiveScreenWatchForComputer(new SupabaseScreenStreamRepository(), computer.id),
+      consumePendingForceShutdown(new SupabaseForceShutdownRepository(), computer.id),
     ]);
 
     return {
       ...hb,
+      force_shutdown: forceShutdown,
       active_permissions,
       blocklist_hash: blocklist.rules_hash,
       schedules_hash: schedulePayload.schedules_hash,

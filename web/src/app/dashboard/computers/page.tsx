@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
-import { AppWindow, Camera, Clock, Eye, Globe, Lock, Monitor, PlayCircle, X } from 'lucide-react';
+import { AppWindow, Camera, Clock, Eye, Globe, Lock, Monitor, PlayCircle, Power, X } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import type { ComputerLiveView } from '@/lib/monitoringTypes';
 import { buildWatchedContentFeed, cleanContentTitle } from '@/lib/titleHistory';
@@ -69,6 +69,27 @@ export default function ComputersMonitoringPage() {
     setBusyPcId(pcId);
     try {
       await fetch(`/api/admin/computers/${pcId}/force-logout`, { method: 'POST' });
+      await loadComputers();
+    } finally {
+      setBusyPcId(null);
+    }
+  };
+
+  const handleForceShutdown = async (pc: ComputerLiveView) => {
+    if (
+      !window.confirm(
+        `Force shut down ${pc.pc_name} immediately? There will be no cancel option on the PC.`
+      )
+    ) {
+      return;
+    }
+    setBusyPcId(pc.id);
+    try {
+      const res = await fetch(`/api/admin/computers/${pc.id}/force-shutdown`, { method: 'POST' });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        window.alert(err.error || 'Could not queue force shutdown.');
+      }
       await loadComputers();
     } finally {
       setBusyPcId(null);
@@ -321,15 +342,27 @@ export default function ComputersMonitoringPage() {
 
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     {pc.effective_status !== 'offline' && (
-                      <button
-                        type="button"
-                        onClick={() => router.push(`/dashboard/screens?pc=${pc.id}`)}
-                        className="neo-btn"
-                        style={{ background: '#BFDBFE', padding: '6px 10px', fontSize: 10 }}
-                      >
-                        <Camera size={13} />
-                        WATCH SCREEN
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => router.push(`/dashboard/screens?pc=${pc.id}`)}
+                          className="neo-btn"
+                          style={{ background: '#BFDBFE', padding: '6px 10px', fontSize: 10 }}
+                        >
+                          <Camera size={13} />
+                          WATCH SCREEN
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyPcId === pc.id}
+                          onClick={() => handleForceShutdown(pc)}
+                          className="neo-btn"
+                          style={{ background: '#DC2626', color: '#FFFFFF', padding: '6px 10px', fontSize: 10 }}
+                        >
+                          <Power size={13} />
+                          SHUTDOWN
+                        </button>
+                      </>
                     )}
                     {sess && (
                       <>

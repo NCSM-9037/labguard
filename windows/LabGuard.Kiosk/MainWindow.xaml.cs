@@ -736,7 +736,7 @@ public partial class MainWindow : Window
         {
             ScheduleLockOverlay.Visibility = Visibility.Collapsed;
         }
-        else if (_enforceKioskLock && !IsUpdateLockActive())
+        else if (_enforceKioskLock && !_allowClose && !IsUpdateLockActive())
         {
             // Continuously re-assert Win32 HWND_TOPMOST Z-order, foreground focus, and keyboard hook while locked
             ForceBringToFront();
@@ -763,6 +763,15 @@ public partial class MainWindow : Window
 
             if (resp.Success && resp.Data is not null)
             {
+                if (resp.Data.Value.TryGetProperty("force_shutdown", out var fsdEl) &&
+                    fsdEl.GetBoolean())
+                {
+                    _allowClose = true;
+                    _keyboardGuard.Disable();
+                    UpdateShutdownBlockReason();
+                    return;
+                }
+
                 if (hasSession &&
                     resp.Data.Value.TryGetProperty("force_logout", out var flEl) &&
                     flEl.GetBoolean())

@@ -34,6 +34,7 @@ public sealed class PipeServerWorker : BackgroundService
     private string? _forcedSuspensionJson;
     private string? _activeScreenWatchId;
     private string? _activeScreenWatchStatus;
+    private bool _adminForceShutdownPending;
     private DateTimeOffset _lastKioskIpcUtc = DateTimeOffset.UtcNow;
     private Dictionary<string, DateTimeOffset> _activeGrants = new(StringComparer.OrdinalIgnoreCase);
 
@@ -329,6 +330,7 @@ public sealed class PipeServerWorker : BackgroundService
                 string? forcedSuspensionJson;
                 string? watchId;
                 string? watchStatus;
+                bool adminForceShutdown;
                 lock (_sessionLock)
                 {
                     sid = _activeSessionId;
@@ -338,6 +340,7 @@ public sealed class PipeServerWorker : BackgroundService
                     forcedSuspensionJson = _forcedSuspensionJson;
                     watchId = _activeScreenWatchId;
                     watchStatus = _activeScreenWatchStatus;
+                    adminForceShutdown = _adminForceShutdownPending;
                 }
 
                 // If service restarted mid-session or lost in-memory state while Kiosk still holds a session ID,
@@ -385,6 +388,7 @@ public sealed class PipeServerWorker : BackgroundService
                 var doc = JsonSerializer.SerializeToElement(new
                 {
                     active_session_id = sid,
+                    force_shutdown = adminForceShutdown,
                     force_logout = confirmedForceLogout,
                     force_logout_reason = logoutReason,
                     forced_suspension = forcedSuspension,
@@ -494,6 +498,62 @@ public sealed class PipeServerWorker : BackgroundService
         }
     }
 
+    private async Task ExecuteAdminForceShutdownAsync(CancellationToken ct)
+    {
+        string? sidToClose = null;
+        lock (_sessionLock)
+        {
+            if (_adminForceShutdownPending) return;
+            _adminForceShutdownPending = true;
+            if (!string.IsNullOrEmpty(_activeSessionId))
+            {
+                sidToClose = _activeSessionId;
+                _serverForceLogoutSessionId = sidToClose;
+                _activeSessionId = null;
+                _forceLogoutReason = "shutdown";
+            }
+            _activeScreenWatchId = null;
+            _activeScreenWatchStatus = null;
+        }
+
+        _logger.LogWarning("Admin force shutdown command received; shutting down immediately without cancel option.");
+        ClearAllTemporaryPermissions();
+
+        if (!string.IsNullOrEmpty(sidToClose))
+        {
+            try
+            {
+                var logoutRes = await _api.LogoutAsync(sidToClose, "shutdown", ct);
+                if (!logoutRes.Success && logoutRes.ErrorCode == "OFFLINE")
+                {
+                    _offlineQueue.EnqueueLogout(sidToClose, "shutdown");
+                }
+            }
+            catch
+            {
+                // Never delay admin force shutdown on transient logout failure
+            }
+            _offlineQueue.ClearActiveSession();
+        }
+
+        // Brief grace window so Kiosk releases ShutdownBlockReasonDestroy if polling, then force immediate OS power-off
+        try { await Task.Delay(500, ct); } catch { }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo("shutdown.exe", "/s /f /t 0")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to invoke shutdown.exe /s /f /t 0");
+        }
+    }
+
     private void RecordRemoteForceLogout(string? sessionId, JsonElement data)
     {
         string reason = data.TryGetProperty("logout_reason", out var lr) &&
@@ -541,6 +601,12 @@ public sealed class PipeServerWorker : BackgroundService
                 var res = await _api.HeartbeatAsync(sid, ct);
                 if (res.Success && res.Data is not null)
                 {
+                    if (res.Data.Value.TryGetProperty("force_shutdown", out var fsdProp) && fsdProp.GetBoolean())
+                    {
+                        await ExecuteAdminForceShutdownAsync(ct);
+                        return;
+                    }
+
                     if (res.Data.Value.TryGetProperty("force_logout", out var fl) && fl.GetBoolean())
                     {
                         RecordRemoteForceLogout(sid, res.Data.Value);
