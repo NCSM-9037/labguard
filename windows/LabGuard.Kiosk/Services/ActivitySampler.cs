@@ -379,7 +379,7 @@ public sealed class ActivitySampler : IDisposable
         return null;
     }
 
-    private static int GetIdleSeconds()
+    internal static int GetIdleSeconds()
     {
         var lii = new LastInputInfo { cbSize = (uint)Marshal.SizeOf<LastInputInfo>() };
         if (!GetLastInputInfo(ref lii)) return 0;

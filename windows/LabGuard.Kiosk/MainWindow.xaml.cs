@@ -32,6 +32,10 @@ public partial class MainWindow : Window
     private bool _configSynced;
     private DateTimeOffset _lastServiceRestartAttempt = DateTimeOffset.MinValue;
     private int _idleLogoutMinutes = 15;
+    private const int LockedIdleShutdownSeconds = 60;
+    private DateTimeOffset _lockedSinceUtc = DateTimeOffset.UtcNow;
+    private bool _isUpdateInProgress;
+    private bool _idleShutdownTriggered;
     private bool _allowClose;
     private bool _isLoggingOut;
     private string? _activeSessionId;
@@ -562,6 +566,8 @@ public partial class MainWindow : Window
                 _activeSessionId = null;
                 _activeStudentName = string.Empty;
             }
+            _lockedSinceUtc = DateTimeOffset.UtcNow;
+            _idleShutdownTriggered = false;
 
             if (_trayIcon is not null)
             {
@@ -735,12 +741,14 @@ public partial class MainWindow : Window
         if (hasSession)
         {
             ScheduleLockOverlay.Visibility = Visibility.Collapsed;
+            _lockedSinceUtc = DateTimeOffset.UtcNow;
         }
         else if (_enforceKioskLock && !_allowClose && !IsUpdateLockActive())
         {
             // Continuously re-assert Win32 HWND_TOPMOST Z-order, foreground focus, and keyboard hook while locked
             ForceBringToFront();
             _keyboardGuard.Enable();
+            MaybeAutoShutdownIfIdleLocked();
         }
 
         try
@@ -819,14 +827,24 @@ public partial class MainWindow : Window
                 }
 
                 object? updatePayload = null;
+                bool activeUpdateInProgress = false;
                 if (resp.Data.Value.TryGetProperty("active_update", out var updEl) &&
                     updEl.ValueKind == JsonValueKind.Object)
                 {
                     updatePayload = JsonSerializer.Deserialize<JsonElement>(updEl.GetRawText());
+                    bool req = updEl.TryGetProperty("required", out var reqEl) && reqEl.GetBoolean();
+                    bool failed = updEl.TryGetProperty("status", out var stEl) &&
+                                  string.Equals(stEl.GetString(), "failed", StringComparison.OrdinalIgnoreCase);
+                    activeUpdateInProgress = req && !failed;
                     if (hasSession)
                     {
                         await LogoutAndLockAsync("shutdown");
                     }
+                }
+                _isUpdateInProgress = activeUpdateInProgress;
+                if (activeUpdateInProgress)
+                {
+                    _lockedSinceUtc = DateTimeOffset.UtcNow;
                 }
 
                 if (KioskWebView.CoreWebView2 is not null)
@@ -960,6 +978,42 @@ public partial class MainWindow : Window
             {
                 await Task.Delay(300, ct);
             }
+        }
+    }
+
+    private void MaybeAutoShutdownIfIdleLocked()
+    {
+        if (!_enforceKioskLock || _allowClose || _idleShutdownTriggered) return;
+        if (!string.IsNullOrEmpty(_activeSessionId)) return;
+        if (_isUpdateInProgress || IsUpdateLockActive())
+        {
+            _lockedSinceUtc = DateTimeOffset.UtcNow;
+            return;
+        }
+
+        int lockedElapsedSec = (int)Math.Max(0, (DateTimeOffset.UtcNow - _lockedSinceUtc).TotalSeconds);
+        int win32IdleSec = ActivitySampler.GetIdleSeconds();
+        int effectiveIdleSec = Math.Min(lockedElapsedSec, win32IdleSec);
+
+        if (effectiveIdleSec < LockedIdleShutdownSeconds) return;
+
+        _idleShutdownTriggered = true;
+        _allowClose = true;
+        _keyboardGuard.Disable();
+        UpdateShutdownBlockReason();
+
+        try
+        {
+            Process.Start(new ProcessStartInfo("shutdown.exe", "/s /f /t 0")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            });
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Idle lock force shutdown failed: {ex.Message}");
         }
     }
 
