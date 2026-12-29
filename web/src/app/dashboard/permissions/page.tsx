@@ -45,11 +45,22 @@ export default function PermissionsPage() {
 
   useEffect(() => {
     loadPermissions();
-    const poll = setInterval(loadPermissions, 3000);
+    const poll = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadPermissions();
+      }
+    }, 15000);
     const tick = setInterval(() => setNowMs(Date.now()), 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadPermissions();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearInterval(poll);
       clearInterval(tick);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [loadPermissions]);
 

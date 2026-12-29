@@ -105,8 +105,21 @@ function ScreensViewerInner() {
 
   useEffect(() => {
     loadComputers();
-    const t = setInterval(loadComputers, 5000);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadComputers();
+      }
+    }, 15000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadComputers();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadComputers]);
 
   // FPS meter ticker

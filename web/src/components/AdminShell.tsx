@@ -98,10 +98,21 @@ export function AdminShell({
       }
     };
     pollAi();
-    const timer = setInterval(pollAi, 15000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        pollAi();
+      }
+    }, 60000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        pollAi();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [pendingAiRecommendationsCount]);
 

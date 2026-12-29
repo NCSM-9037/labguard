@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { handleAdminRequest } from '@/lib/adminHttp';
+import { clearBlocklistHashCache } from '@/lib/supabaseHotCache';
 import { SupabaseWebsiteRepository } from '@/lib/supabaseWebsiteRepo';
 import { addBlockedWebsite } from '@/lib/websiteBlockService';
 
@@ -29,6 +30,7 @@ export async function POST(request: Request) {
       computer_id: body.computer_id ?? null,
       reason: body.reason ?? null,
     });
+    clearBlocklistHashCache();
     return { rule: created };
   });
 }

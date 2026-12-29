@@ -69,7 +69,7 @@ export async function getAiGuardDashboardData(
 ) {
   const [stored, recommendations] = await Promise.all([
     repo.getConfig(),
-    repo.listRecommendations(30),
+    repo.listRecommendations(20),
   ]);
   const cfg: AiGuardConfig = stored ? { ...DEFAULT_AI_GUARD_CONFIG, ...stored } : { ...DEFAULT_AI_GUARD_CONFIG };
 

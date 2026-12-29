@@ -221,9 +221,9 @@ describe('Feature 4: Live Computer Monitoring', () => {
     expect(liveAt30s[0].active_domain).toBe('github.com');
     expect(liveAt30s[0].active_session?.app_usage[0].total_seconds).toBe(8);
 
-    // At +100s without heartbeat -> auto offline & stale session provisionally closed as disconnect
-    const liveAt100s = await listComputersLive(repo, new Date(t0.getTime() + 100_000));
-    expect(liveAt100s[0].effective_status).toBe('offline');
+    // At +130s without heartbeat -> auto offline & stale session provisionally closed as disconnect
+    const liveAt130s = await listComputersLive(repo, new Date(t0.getTime() + 130_000));
+    expect(liveAt130s[0].effective_status).toBe('offline');
     expect(repo.sessions[0].status).toBe('closed');
     expect(repo.sessions[0].logout_reason).toBe('disconnect');
   });

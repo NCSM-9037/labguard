@@ -49,8 +49,21 @@ export default function SchedulesPage() {
 
   useEffect(() => {
     loadData();
-    const timer = setInterval(loadData, 15000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadData();
+      }
+    }, 60000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadData();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadData]);
 
   const resetForm = () => {

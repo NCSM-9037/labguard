@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { handleAdminRequest } from '@/lib/adminHttp';
 import { createSchedule, listSchedulesWithStatus } from '@/lib/scheduleService';
+import { clearSchedulesHashCache } from '@/lib/supabaseHotCache';
 import { SupabaseScheduleRepository } from '@/lib/supabaseScheduleRepo';
 
 const createScheduleSchema = z.object({
@@ -25,6 +26,7 @@ export async function POST(request: Request) {
     const body = createScheduleSchema.parse(await request.json());
     const repo = new SupabaseScheduleRepository();
     const schedule = await createSchedule(repo, body);
+    clearSchedulesHashCache();
     return { schedule };
   });
 }

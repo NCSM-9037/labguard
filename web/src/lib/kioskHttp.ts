@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { extractBearerToken } from './security';
+import { extractBearerToken, hashMachineToken } from './security';
 import { KioskServiceError, authenticateMachine } from './kioskService';
+import {
+  getCachedComputerByTokenHash,
+  setCachedComputerByTokenHash,
+} from './supabaseHotCache';
 import { SupabaseKioskRepository } from './supabaseKioskRepo';
 import type { ComputerRecord, KioskRepository } from './kioskTypes';
 
@@ -15,7 +19,17 @@ export async function handleKioskRequest(
   try {
     const repo = new SupabaseKioskRepository();
     const rawToken = extractBearerToken(request.headers.get('authorization'));
-    const computer = await authenticateMachine(repo, rawToken);
+    let computer: ComputerRecord | null = null;
+    if (rawToken) {
+      const tokenHash = hashMachineToken(rawToken);
+      computer = getCachedComputerByTokenHash(tokenHash);
+      if (!computer) {
+        computer = await authenticateMachine(repo, rawToken);
+        setCachedComputerByTokenHash(tokenHash, computer);
+      }
+    } else {
+      computer = await authenticateMachine(repo, rawToken);
+    }
     const result = await handler({ repo, computer });
     return NextResponse.json(result, { status: 200 });
   } catch (err) {

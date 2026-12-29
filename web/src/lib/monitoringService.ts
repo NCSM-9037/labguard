@@ -7,7 +7,7 @@ import type {
   TelemetryDeltaInput,
 } from './monitoringTypes';
 
-export const OFFLINE_HEARTBEAT_THRESHOLD_MS = 90_000;
+export const OFFLINE_HEARTBEAT_THRESHOLD_MS = 120_000;
 
 /**
  * Normalizes a raw domain/URL string into a clean lowercase hostname without query/path.

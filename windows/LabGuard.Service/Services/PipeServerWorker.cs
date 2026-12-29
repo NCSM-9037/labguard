@@ -660,7 +660,7 @@ public sealed class PipeServerWorker : BackgroundService
                 _logger.LogDebug(ex, "Heartbeat skipped");
             }
 
-            // Poll faster (5s) when a session is active or (3s) when live screen watch is active
+            // Lighten Supabase Egress/Log Ingestion: 45s idle, 20s active, 3s only during live screen watch
             bool hasSession;
             bool hasScreenWatch;
             lock (_sessionLock)
@@ -668,7 +668,7 @@ public sealed class PipeServerWorker : BackgroundService
                 hasSession = !string.IsNullOrEmpty(_activeSessionId);
                 hasScreenWatch = !string.IsNullOrEmpty(_activeScreenWatchId);
             }
-            int delaySec = hasScreenWatch ? 3 : hasSession ? 5 : 10;
+            int delaySec = hasScreenWatch ? 3 : hasSession ? 20 : 45;
             try
             {
                 await _heartbeatWakeSignal.WaitAsync(TimeSpan.FromSeconds(delaySec), ct);

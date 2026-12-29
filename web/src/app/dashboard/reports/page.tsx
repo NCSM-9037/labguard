@@ -84,9 +84,20 @@ function StudentReportsInner() {
   useEffect(() => {
     loadReports(false);
     const poll = setInterval(() => {
-      loadReports(true);
-    }, 5000);
-    return () => clearInterval(poll);
+      if (document.visibilityState === 'visible') {
+        loadReports(true);
+      }
+    }, 30000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadReports(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadReports]);
 
   const applyPreset = (daysBack: number) => {

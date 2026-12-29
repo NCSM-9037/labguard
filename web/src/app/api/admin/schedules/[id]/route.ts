@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { handleAdminRequest } from '@/lib/adminHttp';
 import { deleteSchedule, updateSchedule } from '@/lib/scheduleService';
+import { clearSchedulesHashCache } from '@/lib/supabaseHotCache';
 import { SupabaseScheduleRepository } from '@/lib/supabaseScheduleRepo';
 
 const patchScheduleSchema = z.object({
@@ -29,6 +30,7 @@ export async function PATCH(
     const body = patchScheduleSchema.parse(await request.json());
     const repo = new SupabaseScheduleRepository();
     const schedule = await updateSchedule(repo, id, body);
+    clearSchedulesHashCache();
     return { schedule };
   });
 }
@@ -41,6 +43,7 @@ export async function DELETE(
     const { id } = await context.params;
     const repo = new SupabaseScheduleRepository();
     const schedule = await deleteSchedule(repo, id);
+    clearSchedulesHashCache();
     return { schedule };
   });
 }

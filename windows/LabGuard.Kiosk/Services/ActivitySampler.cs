@@ -175,7 +175,8 @@ public sealed class ActivitySampler : IDisposable
                     }
                 }
 
-                if (sampleCount == 1 || sampleCount % 5 == 0)
+                // Flush full telemetry every 30s (instead of 10s) to stay well inside Supabase free-tier limits
+                if (sampleCount == 1 || sampleCount % 15 == 0)
                 {
                     await FlushTelemetryAsync(sid, fgApp, fgTitle, fgDomain, runningApps, idleSec, ct);
                 }

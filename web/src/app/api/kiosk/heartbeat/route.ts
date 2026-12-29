@@ -9,6 +9,12 @@ import { getComputerSchedulesPayload } from '@/lib/scheduleService';
 import { SupabaseScheduleRepository } from '@/lib/supabaseScheduleRepo';
 import { consumePendingForceShutdown } from '@/lib/forceShutdownService';
 import { SupabaseForceShutdownRepository } from '@/lib/supabaseForceShutdownRepo';
+import {
+  getCachedBlocklistHash,
+  getCachedSchedulesHash,
+  setCachedBlocklistHash,
+  setCachedSchedulesHash,
+} from '@/lib/supabaseHotCache';
 import { SupabaseWebsiteRepository } from '@/lib/supabaseWebsiteRepo';
 import { getComputerBlocklistPayload } from '@/lib/websiteBlockService';
 
@@ -29,9 +35,22 @@ export async function POST(request: Request) {
       active_permissions = status.active_grants;
     }
 
-    const [blocklist, schedulePayload, screenWatch, forceShutdown] = await Promise.all([
-      getComputerBlocklistPayload(new SupabaseWebsiteRepository(), computer.id),
-      getComputerSchedulesPayload(new SupabaseScheduleRepository(), computer.id),
+    const cachedBlockHash = getCachedBlocklistHash(computer.id);
+    const cachedSchedHash = getCachedSchedulesHash(computer.id);
+
+    const [blockHash, schedHash, screenWatch, forceShutdown] = await Promise.all([
+      cachedBlockHash !== null
+        ? Promise.resolve(cachedBlockHash)
+        : getComputerBlocklistPayload(new SupabaseWebsiteRepository(), computer.id).then((p) => {
+            setCachedBlocklistHash(computer.id, p.rules_hash);
+            return p.rules_hash;
+          }),
+      cachedSchedHash !== null
+        ? Promise.resolve(cachedSchedHash)
+        : getComputerSchedulesPayload(new SupabaseScheduleRepository(), computer.id).then((p) => {
+            setCachedSchedulesHash(computer.id, p.schedules_hash);
+            return p.schedules_hash;
+          }),
       getActiveScreenWatchForComputer(new SupabaseScreenStreamRepository(), computer.id),
       consumePendingForceShutdown(new SupabaseForceShutdownRepository(), computer.id),
     ]);
@@ -40,8 +59,8 @@ export async function POST(request: Request) {
       ...hb,
       force_shutdown: forceShutdown,
       active_permissions,
-      blocklist_hash: blocklist.rules_hash,
-      schedules_hash: schedulePayload.schedules_hash,
+      blocklist_hash: blockHash,
+      schedules_hash: schedHash,
       active_screen_watch: screenWatch,
     };
   });

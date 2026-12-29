@@ -64,11 +64,22 @@ export default function ComputersMonitoringPage() {
 
   useEffect(() => {
     loadComputers();
-    const poll = setInterval(loadComputers, 3000);
+    const poll = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadComputers();
+      }
+    }, 15000);
     const tick = setInterval(() => setNowMs(Date.now()), 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadComputers();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearInterval(poll);
       clearInterval(tick);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [loadComputers]);
 
