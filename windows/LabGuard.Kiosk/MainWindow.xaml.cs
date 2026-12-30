@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private PermissionRequestWindow? _permissionWindow;
     private System.Windows.Threading.DispatcherTimer? _usbWatchTimer;
     private System.Windows.Threading.DispatcherTimer? _scheduleWatchTimer;
+    private System.Windows.Threading.DispatcherTimer? _lockCountdownTimer;
     private HashSet<string> _knownRemovableDrives = [];
     private bool _enforceKioskLock;
     private bool _configSynced;
@@ -34,8 +35,8 @@ public partial class MainWindow : Window
     private int _idleLogoutMinutes = 15;
     private const int LockedIdleShutdownSeconds = 60;
     private DateTimeOffset _lockedSinceUtc = DateTimeOffset.UtcNow;
+    private DateTimeOffset _lastIdleShutdownAttemptUtc = DateTimeOffset.MinValue;
     private bool _isUpdateInProgress;
-    private bool _idleShutdownTriggered;
     private bool _allowClose;
     private bool _isLoggingOut;
     private string? _activeSessionId;
@@ -503,6 +504,7 @@ public partial class MainWindow : Window
         _keyboardGuard.Disable();
         _monitorCover.HideCovers();
         UpdateShutdownBlockReason();
+        PostLockCountdown(null);
         StartUsbWatch();
         if (!string.IsNullOrEmpty(_activeSessionId))
         {
@@ -567,7 +569,7 @@ public partial class MainWindow : Window
                 _activeStudentName = string.Empty;
             }
             _lockedSinceUtc = DateTimeOffset.UtcNow;
-            _idleShutdownTriggered = false;
+            _lastIdleShutdownAttemptUtc = DateTimeOffset.MinValue;
 
             if (_trayIcon is not null)
             {
@@ -727,7 +729,19 @@ public partial class MainWindow : Window
         _scheduleWatchTimer.Tick -= ScheduleWatchTimer_Tick;
         _scheduleWatchTimer.Tick += ScheduleWatchTimer_Tick;
         _scheduleWatchTimer.Start();
+        _lockCountdownTimer ??= new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(1)
+        };
+        _lockCountdownTimer.Tick -= LockCountdownTimer_Tick;
+        _lockCountdownTimer.Tick += LockCountdownTimer_Tick;
+        _lockCountdownTimer.Start();
         _ = RefreshScheduleLockOverlayAsync();
+    }
+
+    private void LockCountdownTimer_Tick(object? sender, EventArgs e)
+    {
+        MaybeAutoShutdownIfLocked();
     }
 
     private async void ScheduleWatchTimer_Tick(object? sender, EventArgs e)
@@ -748,7 +762,6 @@ public partial class MainWindow : Window
             // Continuously re-assert Win32 HWND_TOPMOST Z-order, foreground focus, and keyboard hook while locked
             ForceBringToFront();
             _keyboardGuard.Enable();
-            MaybeAutoShutdownIfIdleLocked();
         }
 
         try
@@ -981,39 +994,81 @@ public partial class MainWindow : Window
         }
     }
 
-    private void MaybeAutoShutdownIfIdleLocked()
+    private void PostLockCountdown(int? secondsRemaining)
     {
-        if (!_enforceKioskLock || _allowClose || _idleShutdownTriggered) return;
-        if (!string.IsNullOrEmpty(_activeSessionId)) return;
+        try
+        {
+            KioskWebView.CoreWebView2?.PostWebMessageAsJson(
+                JsonSerializer.Serialize(new { type = "lock_countdown", seconds = secondsRemaining }));
+        }
+        catch
+        {
+            // Ignore before WebView2 is ready
+        }
+    }
+
+    private void MaybeAutoShutdownIfLocked()
+    {
+        if (!_enforceKioskLock) return;
+        if (!string.IsNullOrEmpty(_activeSessionId))
+        {
+            _lockedSinceUtc = DateTimeOffset.UtcNow;
+            _lastIdleShutdownAttemptUtc = DateTimeOffset.MinValue;
+            PostLockCountdown(null);
+            return;
+        }
+
         if (_isUpdateInProgress || IsUpdateLockActive())
         {
             _lockedSinceUtc = DateTimeOffset.UtcNow;
+            _lastIdleShutdownAttemptUtc = DateTimeOffset.MinValue;
+            PostLockCountdown(null);
             return;
         }
 
         int lockedElapsedSec = (int)Math.Max(0, (DateTimeOffset.UtcNow - _lockedSinceUtc).TotalSeconds);
-        int win32IdleSec = ActivitySampler.GetIdleSeconds();
-        int effectiveIdleSec = Math.Min(lockedElapsedSec, win32IdleSec);
+        int remainingSec = Math.Max(0, LockedIdleShutdownSeconds - lockedElapsedSec);
+        PostLockCountdown(remainingSec);
 
-        if (effectiveIdleSec < LockedIdleShutdownSeconds) return;
+        if (remainingSec > 0) return;
 
-        _idleShutdownTriggered = true;
+        // Retry every 10s if shutdown.exe has not powered off the PC yet
+        if ((DateTimeOffset.UtcNow - _lastIdleShutdownAttemptUtc).TotalSeconds < 10) return;
+        _lastIdleShutdownAttemptUtc = DateTimeOffset.UtcNow;
+
+        bool prevAllowClose = _allowClose;
         _allowClose = true;
         _keyboardGuard.Disable();
         UpdateShutdownBlockReason();
 
+        bool startedDirect = false;
         try
         {
-            Process.Start(new ProcessStartInfo("shutdown.exe", "/s /f /t 0")
+            string shutdownExe = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+            var proc = Process.Start(new ProcessStartInfo(shutdownExe, "/s /f /t 0")
             {
                 CreateNoWindow = true,
                 UseShellExecute = false,
                 WindowStyle = ProcessWindowStyle.Hidden,
             });
+            startedDirect = proc is not null;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Idle lock force shutdown failed: {ex.Message}");
+            Debug.WriteLine($"Lock auto-shutdown failed: {ex.Message}");
+        }
+
+        // Also ask LabGuard.Service (runs as SYSTEM in Service mode) to execute forced shutdown
+        _ = _pipe.SendAsync(new PipeRequest { Action = "force_shutdown_self" });
+
+        if (!startedDirect)
+        {
+            _allowClose = prevAllowClose;
+            if (_enforceKioskLock && string.IsNullOrEmpty(_activeSessionId))
+            {
+                _keyboardGuard.Enable();
+                UpdateShutdownBlockReason();
+            }
         }
     }
 
@@ -1074,6 +1129,7 @@ public partial class MainWindow : Window
         }
         StopScreenStream();
         _scheduleWatchTimer?.Stop();
+        _lockCountdownTimer?.Stop();
         _activitySampler.Dispose();
         StopUsbWatch();
         _keyboardGuard.Dispose();

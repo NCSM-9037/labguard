@@ -42,6 +42,7 @@ const els = {
   submitBtn: document.getElementById('submit-btn'),
   connDot: document.getElementById('conn-dot'),
   pcLabel: document.getElementById('pc-label'),
+  lockCountdown: document.getElementById('lock-countdown'),
 };
 
 function renderDaisies() {
@@ -97,6 +98,18 @@ window.chrome?.webview?.addEventListener('message', (event) => {
       resetToBatches();
       character3d.resetIntro();
       loadBootstrap();
+    }
+    return;
+  }
+  if (msg?.type === 'lock_countdown') {
+    if (els.lockCountdown) {
+      if (typeof msg.seconds === 'number' && msg.seconds >= 0) {
+        els.lockCountdown.textContent = msg.seconds === 0
+          ? 'Shutting down...'
+          : `Auto-shutdown in ${msg.seconds}s`;
+      } else {
+        els.lockCountdown.textContent = '';
+      }
     }
     return;
   }

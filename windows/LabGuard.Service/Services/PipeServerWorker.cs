@@ -456,6 +456,12 @@ public sealed class PipeServerWorker : BackgroundService
                 return await _api.PostScreenSignalJsonAsync(req.ViewId, req.PayloadJson ?? "{}", ct);
             }
 
+            case "force_shutdown_self":
+            {
+                _ = Task.Run(() => ExecuteAdminForceShutdownAsync(CancellationToken.None));
+                return new PipeResponse { Success = true };
+            }
+
             case "get_config":
             {
                 var doc = JsonSerializer.SerializeToElement(new
@@ -541,7 +547,8 @@ public sealed class PipeServerWorker : BackgroundService
 
         try
         {
-            Process.Start(new ProcessStartInfo("shutdown.exe", "/s /f /t 0")
+            string shutdownExe = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+            Process.Start(new ProcessStartInfo(shutdownExe, "/s /f /t 0")
             {
                 CreateNoWindow = true,
                 UseShellExecute = false,
